@@ -17,7 +17,7 @@ public static class CssStyleReconciler
     static CssStyleReconciler()
     {
         Element.GeneralStyleInvalidated += MarkDirty;
-        Element.HoverStyleInvalidated += MarkHoverDirty;
+        Element.InteractionStyleInvalidated += MarkInteractionStyleDirty;
     }
 
     public static bool HasWork
@@ -357,15 +357,18 @@ public static class CssStyleReconciler
             DirtyElements.Add(element);
     }
 
-    private static void MarkHoverDirty(Element element)
+    private static void MarkInteractionStyleDirty(Element element, string pseudo)
     {
         if (_applying > 0) return;
         lock (Gate)
         {
-            if (Scopes.Any(scope => scope.Engine.HasHoverStyleRules &&
-                                    AreInSameStyleBranch(scope.Root, element) &&
-                                    scope.Engine.HasHoverStyleDependency(element)))
+            foreach (var scope in Scopes)
+            {
+                if (!AreInSameStyleBranch(scope.Root, element) ||
+                    !scope.Engine.HasInteractionStyleDependency(element, pseudo)) continue;
                 DirtyElements.Add(element);
+                break;
+            }
         }
     }
 

@@ -656,14 +656,15 @@ public sealed class DisplayTree
     {
         for (var i = _fixedRoots.Count - 1; i >= 0; i--)
         {
-            var hit = HitTestLayer(_fixedRoots[i], point, allowFixedRoot: true);
+            var hit = HitTestLayer(_fixedRoots[i], point, HitTestMode.Content, out _);
             if (hit != null) return hit;
         }
         return null;
     }
 
     /// <summary>对普通文档层进行命中测试，不包含固定层和顶层弹出层。</summary>
-    public Element? HitTestRoot(Point point) => HitTestLayer(_root, point, allowFixedRoot: false);
+    public Element? HitTestRoot(Point point) => _fixedRootSet.Contains(_root) ? null :
+        HitTestLayer(_root, point, HitTestMode.Content, out _);
 
     /// <summary>命中 UA scrollbar chrome；滚动条不作为文档树节点返回。</summary>
     public Element? HitTestScrollbar(Point point)
@@ -680,14 +681,15 @@ public sealed class DisplayTree
             if (!IsVisibleOpenPopup(popup) || popup.HitTestPopup(point) == null) continue;
             return HitTestPopupScrollbar(popup, point, includeOwnedChrome: includeOwnedChrome);
         }
+        var mode = includeOwnedChrome ? HitTestMode.IncludeOwnedScrollbars : HitTestMode.Scrollbars;
         for (var i = _fixedRoots.Count - 1; i >= 0; i--)
         {
-            var root = _fixedRoots[i];
-            var scrollbar = HitTestScrollbarLayer(root, point, allowFixedRoot: true, includeOwnedChrome: includeOwnedChrome);
-            if (scrollbar != null) return scrollbar;
-            if (HitTestLayer(root, point, allowFixedRoot: true) != null) return null;
+            var hit = HitTestLayer(_fixedRoots[i], point, mode, out var onScrollbar);
+            if (hit != null) return onScrollbar ? hit : null;
         }
-        return HitTestScrollbarLayer(_root, point, allowFixedRoot: false, includeOwnedChrome: includeOwnedChrome);
+        if (_fixedRootSet.Contains(_root)) return null;
+        var target = HitTestLayer(_root, point, mode, out var scrollbar);
+        return scrollbar ? target : null;
     }
 
     private static Element? HitTestPopupScrollbar(IPopupElement popup, Point point, bool includeOwnedChrome)
@@ -734,12 +736,15 @@ public sealed class DisplayTree
         return null;
     }
 
-    private static bool IsScrollbarHit(Element element, Point point, bool includeOwnedChrome)
+    private static bool IsScrollbarHit(Element element, Point point, bool includeOwnedChrome) =>
+        IsScrollbarHit(element, point, includeOwnedChrome, element.IsCssVisibilityHidden());
+
+    private static bool IsScrollbarHit(Element element, Point point, bool includeOwnedChrome, bool visibilityHidden)
     {
-        if (element.IsCssVisibilityHidden()) return false;
+        if (visibilityHidden) return false;
         if (element is ITextEditor { OwnsScrollbarChrome: true } editor)
             return includeOwnedChrome && editor.GetScrollbarPartAt(point) != ScrollbarPart.None;
-        return element.GetScrollbarMetrics().HitTest(point) != ScrollbarPart.None;
+        return element.IsScrollLayoutContainer() && element.GetScrollbarMetrics().HitTest(point) != ScrollbarPart.None;
     }
 
     private static bool IsVisibleOpenPopup(IPopupElement popup) =>
@@ -747,52 +752,46 @@ public sealed class DisplayTree
         popup is not Element { IsVisible: false } &&
         (popup is not Element element || element.IsCssDisplayed() && !element.IsCssVisibilityHidden());
 
-    private Element? HitTestScrollbarLayer(
-        DisplayNode node, Point point, bool allowFixedRoot, bool includeOwnedChrome)
+    private enum HitTestMode { Content, Scrollbars, IncludeOwnedScrollbars }
+
+    private Element? HitTestLayer(DisplayNode root, Point point, HitTestMode mode, out bool onScrollbar)
     {
-        if (!allowFixedRoot && _fixedRootSet.Contains(node) || node.Element == null ||
-            !node.Element.IsVisible || !node.Element.IsCssDisplayed() ||
-            node.Element is IPopupElement { IsLayoutOverlay: true }) return null;
-
-        var element = node.Element;
-        if (IsScrollbarHit(element, point, includeOwnedChrome))
-            return element;
-
-        if (!element.ChildClipContains(point)) return null;
-        var childPoint = element.MapsScrollOffsetForChildren()
-            ? new Point(point.X + element.ScrollLeft, point.Y + element.ScrollTop)
-            : point;
-        for (var i = node.Children.Count - 1; i >= 0; i--)
-        {
-            var child = node.Children[i];
-            var scrollbar = HitTestScrollbarLayer(child, childPoint, allowFixedRoot: false, includeOwnedChrome: includeOwnedChrome);
-            if (scrollbar != null) return scrollbar;
-            if (HitTestLayer(child, childPoint, allowFixedRoot: false) != null) return null;
-        }
-        return null;
+        onScrollbar = false;
+        if (root.Element is not { } element || !element.IsCssDisplayed()) return null;
+        var parent = element.Parent ?? element.VisualParent;
+        return HitTestNode(root, point, mode, parent?.IsCssVisibilityHidden() == true, out onScrollbar);
     }
 
-    private Element? HitTestLayer(DisplayNode node, Point point, bool allowFixedRoot)
+    private Element? HitTestNode(DisplayNode node, Point point, HitTestMode mode, bool visibilityHidden, out bool onScrollbar)
     {
-        if (!allowFixedRoot && _fixedRootSet.Contains(node) || node.Element == null || !node.Element.IsVisible ||
-            !node.Element.IsCssDisplayed() || node.Element is IPopupElement { IsLayoutOverlay: true }) return null;
-
+        onScrollbar = false;
         var element = node.Element;
-        var inside = element.Geometry.Contains(point);
-        if (!element.ChildClipContains(point))
-            return inside && !element.IsCssVisibilityHidden() && element is not MenuSeparator ? element : null;
+        if (element == null || !element.IsVisible || element.Style.IsDisplayNone ||
+            element is IPopupElement { IsLayoutOverlay: true }) return null;
 
-        var childPoint = element.MapsScrollOffsetForChildren()
-            ? new Point(point.X + element.ScrollLeft, point.Y + element.ScrollTop)
-            : point;
-        for (var i = node.Children.Count - 1; i >= 0; i--)
+        if (element.DeclaresSelfVisibility(out var hidden)) visibilityHidden = hidden;
+        if (mode != HitTestMode.Content && IsScrollbarHit(element, point,
+                mode == HitTestMode.IncludeOwnedScrollbars, visibilityHidden))
         {
-            var hit = HitTestLayer(node.Children[i], childPoint, allowFixedRoot: false);
-            if (hit != null) return hit;
+            onScrollbar = true;
+            return element;
         }
 
-        if (!inside || element.IsCssVisibilityHidden()) return null;
-        return element is MenuSeparator ? null : element;
+        // A content hit occludes scrollbars behind it. Return both results from the same walk.
+        if (node.Children.Count != 0 && element.ChildClipContains(point))
+        {
+            var childPoint = element.MapsScrollOffsetForChildren()
+                ? new Point(point.X + element.ScrollLeft, point.Y + element.ScrollTop)
+                : point;
+            for (var i = node.Children.Count - 1; i >= 0; i--)
+            {
+                var child = node.Children[i];
+                if (_fixedRootSet.Contains(child)) continue;
+                var hit = HitTestNode(child, childPoint, mode, visibilityHidden, out onScrollbar);
+                if (hit != null) return hit;
+            }
+        }
+        return !visibilityHidden && element is not MenuSeparator && element.Geometry.Contains(point) ? element : null;
     }
 
     /// <summary>将指针移动事件分发至相关弹出层，返回是否有状态变化。</summary>

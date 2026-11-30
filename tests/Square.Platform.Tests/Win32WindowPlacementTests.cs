@@ -54,6 +54,33 @@ public sealed class Win32WindowPlacementTests
         }
     }
 
+    [Fact]
+    public void LiveResizePublishesLatestClientSizeAtPaintAndAtRelease()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        using var host = new Win32Host(new PlatformHostCreateInfo
+        {
+            Title = "Square live resize test", Width = 320, Height = 240,
+            TitleStyle = TitleStyle.Custom, BorderStyle = BorderStyle.Resizable
+        });
+        host.Show();
+        var sizes = new List<Size>();
+        host.SizeChanged += sizes.Add;
+        Win32Api.SendMessage(host.Handle, Win32Api.WM_ENTERSIZEMOVE, 0, 0);
+        void Resize(int x, int y, int width, int height) => Assert.True(Win32Api.SetWindowPos(
+            host.Handle, 0, x, y, width, height, Win32Api.SWP_NOZORDER | Win32Api.SWP_NOACTIVATE));
+
+        Resize(70, 70, 440, 330);
+        Resize(50, 40, 460, 360);
+        Win32Api.SendMessage(host.Handle, Win32Api.WM_PAINT, 0, 0);
+        Assert.Equal(new Size(460 / host.DpiScale, 360 / host.DpiScale), Assert.Single(sizes));
+
+        Resize(60, 50, 450, 350);
+        Win32Api.SendMessage(host.Handle, Win32Api.WM_EXITSIZEMOVE, 0, 0);
+        Assert.Equal(2, sizes.Count);
+        Assert.Equal(new Size(450 / host.DpiScale, 350 / host.DpiScale), sizes[1]);
+    }
+
     [Theory]
     [InlineData(0, false)]
     [InlineData(120, false)]

@@ -397,6 +397,14 @@ public sealed partial class LayoutEngine
                 return;
             }
 
+            if (outermost && _retainFlexLayout && element.PendingLayoutDirtyKind == LayoutDirtyKind.FlexOverlay &&
+                element.Geometry == finalRect)
+            {
+                ArrangePopupSubtrees(element, dirtyOnly: true);
+                ClearDirtyRecursive(element);
+                return;
+            }
+
             if (style.Display == DisplayMode.Grid)
             {
                 var gridGutter = element.GetReservedScrollbarGutter();
@@ -903,10 +911,11 @@ public sealed partial class LayoutEngine
         return equal;
     }
 
-    private void ArrangePopupSubtrees(Element element)
+    private void ArrangePopupSubtrees(Element element, bool dirtyOnly = false)
     {
         foreach (var child in element.Children)
         {
+            if (dirtyOnly && !child.IsLayoutDirty) continue;
             if (child is IPopupElement { IsLayoutOverlay: true })
             {
                 var measured = child.Measure(new Size(float.MaxValue, float.MaxValue));
@@ -919,8 +928,9 @@ public sealed partial class LayoutEngine
                     ApplyYogaLayout(child, session.Root, 0, 0);
                     if (ReservedScrollbarGuttersEqual(gutterSnapshot)) break;
                 }
+                ArrangePopupSubtrees(child);
             }
-            ArrangePopupSubtrees(child);
+            else ArrangePopupSubtrees(child, dirtyOnly);
         }
     }
 

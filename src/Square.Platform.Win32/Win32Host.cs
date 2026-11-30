@@ -34,6 +34,8 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
     private AppWindowState _state = AppWindowState.Normal;
     private bool _closed;
     private bool _skipPointerCapture;
+    private bool _inSizeMove;
+    private bool _resizePending;
     private IntPtr _frameTimer;
     private double _nextFrameTimestamp;
     private int _wakePending;
@@ -135,7 +137,6 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
             var wc = new Win32Api.WNDCLASSEX
             {
                 cbSize = System.Runtime.InteropServices.Marshal.SizeOf<Win32Api.WNDCLASSEX>(),
-                style = Win32Api.CS_HREDRAW | Win32Api.CS_VREDRAW,
                 lpfnWndProc = System.Runtime.InteropServices.Marshal.GetFunctionPointerForDelegate(s_wndProc),
                 hInstance = Win32Api.GetModuleHandle(null),
                 hCursor = Win32Api.LoadCursor(IntPtr.Zero, new IntPtr(Win32Api.IDC_ARROW)),
@@ -662,6 +663,7 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
                 break;
             case Win32Api.WM_NCCALCSIZE:
                 if (host._titleStyle == TitleStyle.Custom)
+                    // Keep client pixels aligned to the new top-left until the resize frame is ready.
                     return IntPtr.Zero;
                 break;
             case Win32Api.WM_NCPAINT:
@@ -680,6 +682,13 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
                     host._state != AppWindowState.Maximized)
                     return host.HitTestResizeBorder(hWnd, lParam);
                 break;
+            case Win32Api.WM_ENTERSIZEMOVE:
+                host._inSizeMove = true;
+                return IntPtr.Zero;
+            case Win32Api.WM_EXITSIZEMOVE:
+                host._inSizeMove = false;
+                if (host._resizePending) host.RefreshClientMetrics(hWnd, host._dpiScale);
+                return IntPtr.Zero;
             case Win32Api.WM_SIZE:
                 var state = wParam.ToInt32() switch
                 {
@@ -688,9 +697,17 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
                     _ => AppWindowState.Normal
                 };
                 host.UpdateState(state);
-                host.UpdateWindowFrameAppearance(state);
                 if (host._running && !host._applyingDpiChange && state != AppWindowState.Minimized)
-                    host.RefreshClientMetrics(hWnd, host._dpiScale);
+                {
+                    if (host._inSizeMove && state == AppWindowState.Normal)
+                    {
+                        // USER32 owns the message loop during a drag. WM_PAINT coalesces sizes
+                        // and arrives after Windows has positioned the client at its new origin.
+                        host._resizePending = true;
+                        Win32Api.InvalidateRect(hWnd, IntPtr.Zero, false);
+                    }
+                    else host.RefreshClientMetrics(hWnd, host._dpiScale);
+                }
                 break;
             case Win32Api.WM_DPICHANGED:
             {
@@ -800,6 +817,8 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
                 var paintDc = Win32Api.BeginPaint(hWnd, ref paint);
                 try
                 {
+                    if (host._resizePending && host.RefreshClientMetrics(hWnd, host._dpiScale))
+                        return IntPtr.Zero; // SizeChanged has already presented the new frame.
                     if (paintDc != IntPtr.Zero && host._softwareSurface != null)
                     {
                         host._softwareSurface.Repaint(paintDc, paint.rcPaint);
@@ -1036,11 +1055,12 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
     private static int ToPhysical(int logicalValue, float dpiScale)
         => Math.Max(1, (int)MathF.Round(logicalValue * dpiScale));
 
-    private void RefreshClientMetrics(IntPtr hWnd, float dpiScale)
+    private bool RefreshClientMetrics(IntPtr hWnd, float dpiScale)
     {
-        if (!Win32Api.GetClientRect(hWnd, out var rect)) return;
+        _resizePending = false;
+        if (_state == AppWindowState.Minimized || !Win32Api.GetClientRect(hWnd, out var rect)) return false;
         var physicalSize = new Size(rect.Width, rect.Height);
-        if (physicalSize == _physicalClientSize && dpiScale == _dpiScale) return;
+        if (physicalSize == _physicalClientSize && dpiScale == _dpiScale) return false;
         _dpiScale = dpiScale;
         UpdateClientSize(rect);
         if (_renderContext is IDpiResizableRenderContext dpiResizable)
@@ -1048,6 +1068,7 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
         else if (_renderContext is IResizableRenderContext resizable)
             resizable.Resize(_clientSize);
         SizeChanged?.Invoke(_clientSize);
+        return true;
     }
 
     private void UpdateClientSize(Win32Api.RECT rect)
@@ -1066,6 +1087,7 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
     {
         if (_state == state) return;
         _state = state;
+        UpdateWindowFrameAppearance(state);
         if (state == AppWindowState.Minimized) StopFrameTimer();
         else _nextFrameTimestamp = Stopwatch.GetTimestamp() + FramePeriodTicks;
         StateChanged?.Invoke(state);

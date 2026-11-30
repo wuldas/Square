@@ -34,6 +34,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
     private readonly PlatformHostCreateInfo _hostCreateInfo;
     private readonly LayoutEngine _layout = new();
     private readonly DisplayTree _displayTree = new();
+    private readonly NativeViewSynchronizer _nativeViews;
     private readonly Dictionary<Element, double> _scheduledFrames = [];
     private readonly ConcurrentQueue<TaskCompletionSource<Bitmap>> _pendingRendererCaptures = new();
     private bool _rendererCapturesClosed;
@@ -41,6 +42,8 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
     private double _lastAnimationTickSeconds;
     private IPlatformHost? _host;
     private IRenderContext? _renderContext;
+    private (long Structure, long Focus) _lastFocusScan = (-1, -1);
+    private Element? _lastTreeFocus;
     private Element? _focusedElement;
     private ITextEditor? _focusedEditor;
     private TextSelectionState? _textSelection;
@@ -106,6 +109,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         MainWindow = window;
         _document = window.WindowDocument;
         _root = _document.DocumentElement;
+        _nativeViews = new NativeViewSynchronizer(_root);
         _hostCreateInfo = window.CreateHostInfo();
         window.BindApplication(Dispatcher, this);
         InspectorNodeSelected += window.RaiseInspectorNodeSelected;
@@ -434,12 +438,15 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
     private void HandleHostSizeChanged(Size size)
     {
         if (_host == null || _sessionSuspended || size.Width <= 0 || size.Height <= 0) return;
-        if (_renderContext is IDpiResizableRenderContext dpiResizable)
-            dpiResizable.Resize(size, _host.DpiScale);
-        else if (_renderContext is IResizableRenderContext resizable)
-            resizable.Resize(size);
-        RequestRender();
-        ProcessSessionFrame();
+        // Some hosts resize their render context before publishing SizeChanged.
+        if (_renderContext != null && (_renderContext.CanvasSize != size || _renderContext.DpiScale != _host.DpiScale))
+        {
+            if (_renderContext is IDpiResizableRenderContext dpiResizable)
+                dpiResizable.Resize(size, _host.DpiScale);
+            else if (_renderContext is IResizableRenderContext resizable)
+                resizable.Resize(size);
+        }
+        if (!ProcessSessionFrame()) RequestRender();
     }
 
     private void AttachHostEvents(IPlatformHost host)
@@ -1251,7 +1258,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
             _displayTree.Synchronize(_root);
         }
         _displayTree.UpdateDirty();
-        NativeViewSynchronizer.Synchronize(_root, _host.DpiScale);
+        _nativeViews.Synchronize(_host.DpiScale);
 
         var overlayFullFrame = _inspectorOverlayDirty || _inspectorHighlightDebugId.HasValue ||
             MainWindow.ShowRenderDiagnosticsOverlay;
@@ -2427,8 +2434,14 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
 
     private void SyncFocusedElementFromTree()
     {
-        Element? focused = null;
-        CollectFocusedElement(_root, ref focused);
+        var revision = (_root.StructureRevision, ElementFocusState.Revision);
+        if (_lastFocusScan != revision)
+        {
+            _lastTreeFocus = null;
+            CollectFocusedElement(_root, ref _lastTreeFocus);
+            _lastFocusScan = revision;
+        }
+        var focused = _lastTreeFocus;
         if (ReferenceEquals(_focusedElement, focused)) return;
         _focusedElement = focused;
         _focusedEditor = focused as ITextEditor;
@@ -3215,7 +3228,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
 
     private static bool HasVisualInvalidation(Element element)
     {
-        if (!element.IsVisible || !element.IsCssDisplayed()) return false;
+        if (!element.IsVisible || element.Style.IsDisplayNone) return false;
         if (element.IsLayoutDirty || element.NeedsPaint || element.NeedsCompositeUpdate) return true;
         foreach (var child in element.Children)
             if (HasVisualInvalidation(child)) return true;

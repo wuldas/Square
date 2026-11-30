@@ -22,6 +22,8 @@ internal enum LayoutDirtyKind
 {
     /// <summary>无待处理的布局失效类别。</summary>
     None,
+    /// <summary>Only descendants of an out-of-flow popup in a flex container changed.</summary>
+    FlexOverlay,
     /// <summary>仅有限像素/无单位 <c>width</c> 有效值变化（可原位应用）。</summary>
     WidthPoints,
     /// <summary>任意其他布局变化（含初始布局与未归类变化）。</summary>
@@ -106,7 +108,7 @@ public abstract class Element : Node, IComponentLifecycle, ILayoutLifecycle, IFr
     public static event Action<Element>? StyleInvalidated;
 
     internal static event Action<Element>? GeneralStyleInvalidated;
-    internal static event Action<Element>? HoverStyleInvalidated;
+    internal static event Action<Element, string>? InteractionStyleInvalidated;
 
     private static int NextDebugId;
 
@@ -331,9 +333,17 @@ public abstract class Element : Node, IComponentLifecycle, ILayoutLifecycle, IFr
         else State &= ~flag;
         if (State == previous) return;
         OnStateChanged(flag, on);
-        if (flag == ElementState.Hover)
+        var pseudo = flag switch
         {
-            InvalidateHoverStyle();
+            ElementState.Hover => "hover",
+            ElementState.Active => "active",
+            ElementState.Focus => "focus",
+            ElementState.FocusVisible => "focus-visible",
+            _ => null
+        };
+        if (pseudo != null)
+        {
+            InvalidateInteractionStyle(pseudo);
             if (RequiresStatePaintInvalidation(flag)) InvalidatePaint();
         }
         else
@@ -653,6 +663,11 @@ public abstract class Element : Node, IComponentLifecycle, ILayoutLifecycle, IFr
 
     private bool TrySetSpecialBoundValue<T>(string name, T value)
     {
+        if (name.Equals(nameof(IsVisible), StringComparison.OrdinalIgnoreCase) && value is bool visible)
+        {
+            IsVisible = visible;
+            return true;
+        }
         if (string.Equals(name, "class", StringComparison.OrdinalIgnoreCase))
         {
             var text = Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? "";
@@ -752,15 +767,29 @@ public abstract class Element : Node, IComponentLifecycle, ILayoutLifecycle, IFr
     internal bool IsFixedPositioned() =>
         string.Equals(Style.Get("position")?.Trim(), "fixed", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// 命中测试热路径：读取自身 visibility 声明。返回是否声明；
+    /// 声明为 <c>hidden</c>/<c>collapse</c> 时 <paramref name="hidden"/> 为 true。
+    /// </summary>
+    internal bool DeclaresSelfVisibility(out bool hidden)
+    {
+        var value = Style.Get("visibility")?.Trim();
+        if (string.IsNullOrEmpty(value))
+        {
+            hidden = false;
+            return false;
+        }
+        hidden = string.Equals(value, "hidden", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(value, "collapse", StringComparison.OrdinalIgnoreCase);
+        return true;
+    }
+
     /// <summary>按最近声明解析 CSS visibility；隐藏自身但不阻止后代覆盖为 visible（sidecar 沿 VisualParent 检查宿主链）。</summary>
     internal bool IsCssVisibilityHidden()
     {
         for (Element? current = this; current != null; current = current.Parent ?? current.VisualParent)
         {
-            var value = current.Style.Get("visibility")?.Trim();
-            if (string.IsNullOrEmpty(value)) continue;
-            return string.Equals(value, "hidden", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(value, "collapse", StringComparison.OrdinalIgnoreCase);
+            if (current.DeclaresSelfVisibility(out var hidden)) return hidden;
         }
         return false;
     }
@@ -1644,8 +1673,19 @@ public abstract class Element : Node, IComponentLifecycle, ILayoutLifecycle, IFr
     private void PropagateLayoutInvalidation(LayoutDirtyKind kind)
     {
         _subtreeLayoutRevision++;
+        if (this is IPopupElement { IsLayoutOverlay: true } &&
+            string.Equals(Parent?.Style.Get("display"), "flex", StringComparison.OrdinalIgnoreCase))
+        {
+            // Flex layout excludes the popup; ArrangePopupSubtrees lays it out independently.
+            // Preserve its own dirty kind. Only its ancestors can skip the in-flow layout.
+            EscalatePendingLayoutDirtyKind(kind);
+            _isLayoutDirty = true;
+            Parent!.PropagateLayoutInvalidation(LayoutDirtyKind.FlexOverlay);
+            return;
+        }
+        var wasOverlayOnly = _pendingLayoutDirtyKind == LayoutDirtyKind.FlexOverlay;
         EscalatePendingLayoutDirtyKind(kind);
-        if (_isLayoutDirty)
+        if (_isLayoutDirty && !(wasOverlayOnly && _pendingLayoutDirtyKind != LayoutDirtyKind.FlexOverlay))
         {
             // 祖先已脏：本轮戳/类别已更新，停止冗余链上溯，仍需请求渲染。
             RequestRenderIfAttached();
@@ -1681,8 +1721,7 @@ public abstract class Element : Node, IComponentLifecycle, ILayoutLifecycle, IFr
 
     private void EscalatePendingLayoutDirtyKind(LayoutDirtyKind kind)
     {
-        if (kind == LayoutDirtyKind.None || _pendingLayoutDirtyKind == LayoutDirtyKind.Other) return;
-        _pendingLayoutDirtyKind = kind;
+        if (kind > _pendingLayoutDirtyKind) _pendingLayoutDirtyKind = kind;
     }
 
     /// <summary>仅标记绘制失效（Square 扩展；整控件脏）。</summary>
@@ -1768,11 +1807,11 @@ public abstract class Element : Node, IComponentLifecycle, ILayoutLifecycle, IFr
         GeneralStyleInvalidated?.Invoke(this);
     }
 
-    private void InvalidateHoverStyle()
+    private void InvalidateInteractionStyle(string pseudo)
     {
         if (_invalidationSuppressionDepth > 0) return;
         StyleInvalidated?.Invoke(this);
-        HoverStyleInvalidated?.Invoke(this);
+        InteractionStyleInvalidated?.Invoke(this, pseudo);
     }
 
     internal static IDisposable SuppressInvalidation()

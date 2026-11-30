@@ -920,6 +920,33 @@ public class DirtyPartialPresentTests
         Assert.Equal(1, context.FillCount);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ScrollingOnlyReplaysRowsInsideTheTransformedViewport(bool partial)
+    {
+        var viewport = new View { Geometry = new Rect(0, 0, 100, 40) };
+        viewport.Style.Set("overflow", "hidden");
+        viewport.Style.Set("overflow-y", "auto");
+        viewport.Style.Set("scrollbar-width", "none");
+        viewport.Style.Set("transform", "translateY(60px)");
+        const int rows = 128;
+        var body = new View { Geometry = new Rect(0, 0, 100, rows * 20) };
+        viewport.Children.Add(body);
+        for (var i = 0; i < rows; i++)
+            body.Children.Add(new CountingPaintElement { Geometry = new Rect(0, i * 20, 100, 20) });
+        viewport.SetScrollContentSize(body.Geometry.Size);
+        var tree = new DisplayTree();
+        tree.BuildFrom(viewport);
+        viewport.ScrollTop = 1000;
+        tree.UpdateDirty();
+
+        using var context = new CountingRenderContext();
+        tree.Render(context, partial ? new Rect(0, 80, 100, 100) : (Rect?)null);
+        Assert.Equal(partial ? 1 : 2, context.FillCount);
+        if (partial) Assert.Equal(new Rect(0, 1020, 100, 20), context.LastFill);
+    }
+
     [Fact]
     public void DisjointDirtyRenderDoesNotDrawNodesBetweenRegions()
     {
@@ -1163,7 +1190,12 @@ public class DirtyPartialPresentTests
         public int FillCount { get; private set; }
         public Size CanvasSize => new(200, 100);
         public float DpiScale => 1;
-        public void FillRect(Rect rect, Brush brush) => FillCount++;
+        public Rect LastFill { get; private set; }
+        public void FillRect(Rect rect, Brush brush)
+        {
+            LastFill = rect;
+            FillCount++;
+        }
         public void PushTransform(Matrix3x2 matrix) { }
         public void PopTransform() { }
         public void PushClip(Rect rect) { }

@@ -14,7 +14,10 @@ namespace Square.CSS.Engine;
 public sealed class CssEngine
 {
     private readonly List<(CssRule Rule, CssCascadeOrigin Origin)> _rules = [];
-    private readonly List<CompoundSelector> _hoverSubjectCompounds = [];
+    private readonly Dictionary<string, List<CompoundSelector>> _interactionSubjects = new(StringComparer.Ordinal)
+    {
+        ["hover"] = [], ["active"] = [], ["focus"] = [], ["focus-visible"] = []
+    };
     private readonly List<(CssStyleSheet Sheet, CssCascadeOrigin Origin)> _styleSheets = [];
     private readonly List<CssFontFaceDescriptor> _fontFaceDescriptors = [];
     private readonly Dictionary<(CssFontFaceDescriptor Descriptor, string Path), FontFace> _fontFaces = [];
@@ -103,7 +106,7 @@ public sealed class CssEngine
     private void RebuildRules()
     {
         _rules.Clear();
-        _hoverSubjectCompounds.Clear();
+        foreach (var subjects in _interactionSubjects.Values) subjects.Clear();
         HasSiblingCombinators = false;
         _inspectionOverrides = null;
         foreach (var (sheet, origin) in _styleSheets)
@@ -130,24 +133,24 @@ public sealed class CssEngine
         {
             _rules.Add((rule, origin));
             foreach (var step in rule.Selector.Steps)
-                if (ContainsElementHoverPseudoClass(step.Selector))
-                    _hoverSubjectCompounds.Add(step.Selector);
+            {
+                foreach (var (pseudo, subjects) in _interactionSubjects)
+                    if (ContainsElementPseudoClass(step.Selector, pseudo)) subjects.Add(step.Selector);
+            }
             HasSiblingCombinators |= rule.Selector.Steps.Any(step =>
                 step.Combinator is Combinator.Adjacent or Combinator.GeneralSibling);
         }
     }
 
-    internal bool HasHoverStyleDependency(Element element)
+    internal bool HasInteractionStyleDependency(Element element, string pseudo)
     {
-        foreach (var compound in _hoverSubjectCompounds)
+        foreach (var compound in _interactionSubjects[pseudo])
         {
             var specificity = default(CssSpecificity);
-            if (MatchCompound(compound, element, ref specificity, ignoreHover: true)) return true;
+            if (MatchCompound(compound, element, ref specificity, pseudo)) return true;
         }
         return false;
     }
-
-    internal bool HasHoverStyleRules => _hoverSubjectCompounds.Count > 0;
 
     private static CssFontFaceDescriptor? ParseFontFaceDescriptor(IReadOnlyList<Declaration> declarations)
     {
@@ -770,7 +773,7 @@ public sealed class CssEngine
         CompoundSelector compound,
         Element Element,
         ref CssSpecificity specificity,
-        bool ignoreHover = false)
+        string? ignorePseudoClass = null)
     {
         var scrollbarPseudoIndex = compound.Parts.FindIndex(part =>
             part.Kind == SimpleSelectorKind.PseudoElement && ScrollbarPseudoElements.IsSupported(part.Name));
@@ -800,7 +803,7 @@ public sealed class CssEngine
                         specificity += new CssSpecificity(0, 1, 0);
                         break;
                     }
-                    if (ignoreHover && IsHoverPseudoClass(part.Name))
+                    if (ignorePseudoClass != null && IsStatePseudoClass(part.Name, ignorePseudoClass))
                     {
                         specificity += GetPseudoClassSpecificity(part.Name);
                         break;
@@ -821,23 +824,24 @@ public sealed class CssEngine
         return true;
     }
 
-    private static bool ContainsElementHoverPseudoClass(CompoundSelector compound)
+    private static bool ContainsElementPseudoClass(CompoundSelector compound, string name)
     {
         var scrollbarPseudoIndex = compound.Parts.FindIndex(part =>
             part.Kind == SimpleSelectorKind.PseudoElement && ScrollbarPseudoElements.IsSupported(part.Name));
         var count = scrollbarPseudoIndex < 0 ? compound.Parts.Count : scrollbarPseudoIndex;
         for (var i = 0; i < count; i++)
             if (compound.Parts[i] is { Kind: SimpleSelectorKind.PseudoClass } part &&
-                IsHoverPseudoClass(part.Name))
+                IsStatePseudoClass(part.Name, name))
                 return true;
         return false;
     }
 
-    private static bool IsHoverPseudoClass(string name)
+    private static bool IsStatePseudoClass(string name, string state)
     {
-        if (name.Equals("hover", StringComparison.OrdinalIgnoreCase)) return true;
+        if (name.Equals(state, StringComparison.OrdinalIgnoreCase)) return true;
         if (!name.StartsWith("not(", StringComparison.OrdinalIgnoreCase) || !name.EndsWith(')')) return false;
-        return name[4..^1].Trim().Equals(":hover", StringComparison.OrdinalIgnoreCase);
+        var argument = name.AsSpan(4, name.Length - 5).Trim();
+        return argument.StartsWith(":", StringComparison.Ordinal) && argument[1..].Equals(state, StringComparison.OrdinalIgnoreCase);
     }
 
     private static CssSpecificity GetPseudoClassSpecificity(string name)

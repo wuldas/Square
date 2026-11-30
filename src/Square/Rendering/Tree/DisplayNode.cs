@@ -110,8 +110,7 @@ public sealed class DisplayNode
     }
 
     /// <summary>
-    /// 渲染本节点及子树。<paramref name="screenClip"/> 为 client 屏幕空间裁剪区，沿子树原样传递；
-    /// 节点剔除用累计矩阵变换后的屏幕空间包围盒，不再做局部滚动平移假设。
+    /// 渲染本节点及子树。<paramref name="screenClip"/> 为脏区与祖先裁剪区在 client 屏幕空间的交集。
     /// </summary>
     internal void RenderPrepared(
         IRenderContext ctx,
@@ -123,19 +122,18 @@ public sealed class DisplayNode
         if (Element?.IsCssDisplayed() == false) return;
         if (PreparedStamp != stamp || PreparedMatrix != parentMatrix)
             EnsurePrepared(stamp, parentMatrix, excludedRoots);
-        RenderPreparedCore(ctx, screenClip, excludedRoots, parentMatrix);
+        RenderPreparedCore(ctx, screenClip, excludedRoots);
     }
 
     private void RenderPreparedCore(
         IRenderContext ctx,
         Rect? screenClip,
-        IReadOnlySet<DisplayNode>? excludedRoots,
-        in Matrix3x2 parentMatrix)
+        IReadOnlySet<DisplayNode>? excludedRoots)
     {
         if (screenClip is { } subtreeClip &&
             (ScreenSubtreeBounds.IsEmpty || !ScreenSubtreeBounds.IntersectsWith(subtreeClip))) return;
-        var paintsNode = Element?.IsCssVisibilityHidden() != true &&
-            (screenClip == null || ScreenOwnBounds.IntersectsWith(screenClip.Value));
+        var paintsNode = (screenClip == null || ScreenOwnBounds.IntersectsWith(screenClip.Value)) &&
+            Element?.IsCssVisibilityHidden() != true;
         var wrapsOpacity = HasCompositeOpacity;
         var wrapsTransform = HasCompositeTransform;
         if (wrapsOpacity && paintsNode && ctx is ISolidLeafOpacityRenderer simple &&
@@ -156,43 +154,49 @@ public sealed class DisplayNode
             ExecuteCommands(ctx, _afterContentCommands);
         }
 
-        // Popup-hosted children are replayed later by DisplayTree's top-level popup layer.
-        if (Element is IPopupElement)
-        {
-            if (paintsNode) ExecuteCommands(ctx, _afterChildrenCommands);
-            if (wrapsTransform) ctx.PopTransform();
-            if (wrapsOpacity) ctx.PopLayer();
-            return;
-        }
-
-        var childClips = Children.Count == 0 ? 0 : Element?.PushChildClip(ctx) ?? 0;
-        var clipsChildren = childClips > 0;
-        var scrollsChildren = Element?.MapsScrollOffsetForChildren() == true;
-        var scrollOffset = Element?.ScrollOffset ?? default;
-        if (scrollsChildren) ctx.PushTransform(Matrix3x2.CreateTranslation(-scrollOffset.X, -scrollOffset.Y));
-        var childMatrix = ComputeChildMatrix(parentMatrix);
-        foreach (var child in Children)
-        {
-            if (excludedRoots?.Contains(child) == true) continue;
-            // 屏幕空间裁剪区原样下传：剔除用孩子自身缓存的屏幕空间包围盒。
-            child.RenderPrepared(ctx, screenClip, excludedRoots, childMatrix, PreparedStamp);
-        }
-        if (scrollsChildren) ctx.PopTransform();
-        for (var i = 0; i < childClips; i++) ctx.PopClip();
+        // Popup children are replayed separately in the top-level popup layer.
+        if (Children.Count != 0 && Element is not IPopupElement)
+            RenderChildren(ctx, screenClip, excludedRoots);
         if (paintsNode) ExecuteCommands(ctx, _afterChildrenCommands);
         if (wrapsTransform) ctx.PopTransform();
         if (wrapsOpacity) ctx.PopLayer();
+    }
+
+    private void RenderChildren(IRenderContext ctx, Rect? screenClip, IReadOnlySet<DisplayNode>? excludedRoots)
+    {
+        var childClips = Element?.PushChildClip(ctx) ?? 0;
+        if (childClips > 0)
+        {
+            // The viewport stays put as its content scrolls. Keep the exact clip on the
+            // backend and use its screen-space bounding box to skip invisible commands.
+            var viewport = DrawCommandBounds.TransformBounds(Element!.GetOverflowClipRect(), ScreenTransform);
+            screenClip = screenClip is { } dirty ? Rect.Intersect(dirty, viewport) : viewport;
+        }
+        if (screenClip is not { IsEmpty: true })
+        {
+            var childMatrix = ScreenTransform;
+            if (MapsChildScrollOffset)
+            {
+                var translation = Matrix3x2.CreateTranslation(-ChildScrollOffset.X, -ChildScrollOffset.Y);
+                ctx.PushTransform(translation);
+                childMatrix = translation * childMatrix;
+            }
+            foreach (var child in Children)
+            {
+                if (excludedRoots?.Contains(child) == true) continue;
+                child.RenderPrepared(ctx, screenClip, excludedRoots, childMatrix, PreparedStamp);
+            }
+            if (MapsChildScrollOffset) ctx.PopTransform();
+        }
+        for (var i = 0; i < childClips; i++) ctx.PopClip();
     }
 
     /// <summary>计算孩子局部坐标 → 屏幕空间的累计矩阵（与渲染压栈顺序一致：自身 transform 在内，滚动平移在外）。</summary>
     internal Matrix3x2 ComputeChildMatrix(in Matrix3x2 parentMatrix)
     {
         var matrix = HasCompositeTransform ? CompositeTransform * parentMatrix : parentMatrix;
-        if (Element?.MapsScrollOffsetForChildren() == true)
-        {
-            var scroll = Element.ScrollOffset;
-            matrix = Matrix3x2.CreateTranslation(-scroll.X, -scroll.Y) * matrix;
-        }
+        if (MapsChildScrollOffset)
+            matrix = Matrix3x2.CreateTranslation(-ChildScrollOffset.X, -ChildScrollOffset.Y) * matrix;
         return matrix;
     }
 
@@ -346,7 +350,7 @@ public sealed class DisplayNode
         _ => value * MathF.PI / 180f
     };
 
-    /// <summary>刷新滚动映射缓存（damage 检测用；渲染始终读取元素实时滚动偏移）。</summary>
+    /// <summary>缓存本帧用于剔除、重绘区域和命令重放的滚动偏移。</summary>
     internal void RefreshScrollState()
     {
         MapsChildScrollOffset = Element?.MapsScrollOffsetForChildren() == true;
@@ -398,8 +402,7 @@ public sealed class DisplayNode
         var afterChildrenBounds = DrawCommandBounds.Calculate(_afterChildrenCommands, Bounds, fallbackWhenEmpty: false);
         VisualBounds = Union(Union(beforeBounds, contentBounds), Union(afterContentBounds, afterChildrenBounds));
         if (VisualBounds.IsEmpty) VisualBounds = Bounds;
-        MapsChildScrollOffset = Element?.MapsScrollOffsetForChildren() == true;
-        ChildScrollOffset = MapsChildScrollOffset ? Element!.ScrollOffset : default;
+        RefreshScrollState();
         SortChildrenByZIndex();
         // Clear before Paint so a frame callback can invalidate/request the next frame
         // without that new dirty state being erased after command collection.
@@ -434,21 +437,19 @@ public sealed class DisplayNode
 
         var own = VisualBounds.IsEmpty ? Bounds : VisualBounds;
         var bounds = own;
-        if (Element is not IPopupElement)
+        if (Children.Count != 0 && Element is not IPopupElement)
         {
-            var clipsChildren = Element?.ClipsOverflow() == true;
-            var scrollsChildren = Element?.MapsScrollOffsetForChildren() == true;
-            var scrollOffset = Element?.ScrollOffset ?? default;
+            Rect? clip = Element?.ClipsOverflow() == true ? Element.GetOverflowClipRect() : null;
             foreach (var child in Children)
             {
                 if (excludedRoots?.Contains(child) == true) continue;
                 var childBounds = child._innerLocalBounds;
                 if (!childBounds.IsEmpty && child.HasCompositeTransform)
                     childBounds = DrawCommandBounds.TransformBounds(childBounds, child.CompositeTransform);
-                if (scrollsChildren)
-                    childBounds = Translate(childBounds, -scrollOffset.X, -scrollOffset.Y);
-                if (clipsChildren && !childBounds.IsEmpty)
-                    childBounds = Rect.Intersect(childBounds, Element?.GetOverflowClipRect() ?? Rect.Empty);
+                if (MapsChildScrollOffset)
+                    childBounds = Translate(childBounds, -ChildScrollOffset.X, -ChildScrollOffset.Y);
+                if (clip is { } viewport && !childBounds.IsEmpty)
+                    childBounds = Rect.Intersect(childBounds, viewport);
                 bounds = Union(bounds, childBounds);
             }
         }
@@ -516,7 +517,7 @@ public sealed class DisplayNode
         return Rect.Union(left, right);
     }
 
-    private static void ExecuteCommands(IRenderContext ctx, IReadOnlyList<DrawCommand> commands)
+    private static void ExecuteCommands(IRenderContext ctx, List<DrawCommand> commands)
     {
         foreach (var cmd in commands)
         {
