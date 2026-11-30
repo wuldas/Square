@@ -1865,7 +1865,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
             UpdateHoverPath(releaseHit);
             _host.Cursor = ResolveCursor(releaseHit, point);
             if (_pointerDownTarget != null && releaseHit == _pointerDownTarget)
-                releaseHit?.DispatchTrusted(StandardEvents.CreateClick());
+                DispatchPointerClick(releaseHit, point, pointerInput);
             _pointerDownTarget = null;
             ClearActivePath();
             RenderFrame();
@@ -1949,7 +1949,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
                 _document.ClearPointerCapture(upInput.PointerId);
             }
             if (_pointerDownTarget != null && hit == _pointerDownTarget)
-                hit?.DispatchTrusted(StandardEvents.CreateClick());
+                DispatchPointerClick(hit, point, pointerInput);
             _pointerDownTarget = null;
             ClearActivePath();
             RenderFrame();
@@ -2002,6 +2002,10 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         if (hit is Select selected) selected.HandlePointerDown(point);
         RenderFrame();
     }
+
+    private void DispatchPointerClick(Element? target, Point point, PointerInput? input) =>
+        target?.DispatchTrusted(StandardEvents.CreateClick(
+            input ?? new PointerInput(point, PointerAction.Up, 0, PointerDeviceKind.Mouse, MouseButton.Left), CurrentModifiers));
 
     private void FlushPendingSplitterMove()
     {
