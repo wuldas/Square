@@ -118,6 +118,13 @@ internal static class ControlDrawing
             TextDecorationLines = ResolveTextDecorationLines(element),
             LineHeight = lineHeight / font.Size
         };
+        if (layout.TryGetAuthoritativeSnapshot(out var snapshot))
+        {
+            var bounds = snapshot.InkBounds;
+            foreach (var decoration in layout.GetDecorationRects(Point.Zero))
+                bounds = bounds.IsEmpty ? decoration : Rect.Union(bounds, decoration);
+            return bounds;
+        }
         var result = Rect.Empty;
         var hasInk = false;
         var lines = layout.GetVisualLines();

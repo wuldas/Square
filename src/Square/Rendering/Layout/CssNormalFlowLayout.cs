@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using Square.Controls;
 using Square.Graphics;
@@ -808,25 +809,17 @@ public sealed partial class LayoutEngine
         var wordSpacing = ControlDrawing.ResolveTextLength(piece.Element, "word-spacing", font.Size);
         var layout = new TextLayout(piece.Text, font)
         {
-            WhiteSpace = TextWhiteSpaceMode.Pre,
+            WhiteSpace = TextWhiteSpaceMode.PreWrap,
+            MaxSize = new Size(availableWidth, float.MaxValue),
             LetterSpacing = letterSpacing,
             WordSpacing = wordSpacing
         };
-        layout.TryGetAuthoritativeSnapshot(out var snapshot);
-        var startX = snapshot?.MeasureOffset(0) ?? 0f;
-        var width = 0f;
-        var offset = 0;
-        foreach (var rune in piece.Text.EnumerateRunes())
-        {
-            var nextOffset = offset + rune.Utf16SequenceLength;
-            var nextWidth = snapshot != null ? Math.Abs(snapshot.MeasureOffset(nextOffset) - startX) :
-                width + ControlDrawing.MeasureRenderedRuneAdvance(rune, font) + letterSpacing +
-                (Rune.IsWhiteSpace(rune) ? wordSpacing : 0);
-            if (offset > 0 && nextWidth > availableWidth) break;
-            width = nextWidth;
-            offset = nextOffset;
-        }
-        if (offset == 0) offset = char.IsSurrogatePair(piece.Text, 0) ? 2 : 1;
+        var offset = layout.TryGetAuthoritativeSnapshot(out var snapshot) && snapshot.Lines.Count > 0
+            ? snapshot.Lines[0].EndOffset
+            : TextWrapping.Wrap(piece.Text, availableWidth, (_, rune) => TextLayout.MeasureRuneAdvance(rune, font),
+                layout.WrappingOptions)[0].EndOffset;
+        // A backend can return an empty first line when even the first cluster overflows.
+        if (offset == 0) offset = StringInfo.GetNextTextElementLength(piece.Text);
         var headText = piece.Text[..offset];
         var tailText = piece.Text[offset..];
         var headLength = SourceLengthUpTo(piece, offset);

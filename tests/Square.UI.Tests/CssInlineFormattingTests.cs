@@ -286,6 +286,23 @@ public class CssInlineFormattingTests
     }
 
     [Fact]
+    public void NarrowDomTextWrapPreservesWholeGraphemesAndSourceOffsets()
+    {
+        var root = InlineRoot(1);
+        var paragraph = new HTMLParagraphElement();
+        var text = new Square.UI.Text("X👩‍💻e\u0301");
+        paragraph.ChildNodes.Add(text);
+        root.Children.Add(paragraph);
+        CssBlockFormattingTests.Layout(root, 1, 120);
+        var tree = new DisplayTree();
+        tree.BuildFrom(root);
+        var fragments = tree.CollectTextFragments(paragraph).OrderBy(f => f.Bounds.Y).ToArray();
+        Assert.Equal(new[] { "X", "👩‍💻", "e\u0301" }, fragments.Select(f => f.Text));
+        Assert.Equal(new[] { 0, 1, 6 }, fragments.Select(f => f.TextNodeOffset));
+        Assert.Equal(text.Data.Length, fragments[^1].MapCharacterOffsetToTextNode(fragments[^1].Text.Length));
+    }
+
+    [Fact]
     public void HtmlDomTextDataEditsInvalidateLayoutAndUpdateFragments()
     {
         var root = InlineRoot(200);

@@ -1,6 +1,5 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
-using System.Text;
 using SkiaSharp;
 using Square.Graphics;
 using Bitmap = Square.Graphics.Bitmap;
@@ -116,37 +115,38 @@ internal sealed class SkiaRenderContext : IRenderContext, IDpiResizableRenderCon
         if (string.IsNullOrEmpty(text.Text) || brush is not SolidColorBrush solid)
             return;
 
-        var lines = TextWrapping.Wrap(text.Text, text.MaxSize.Width, (offset, rune) =>
-            TextLayout.MeasureRuneAdvance(rune, text.Font), text.WrappingOptions);
-        var lineHeight = TextMetrics.GetLineHeight(text.Font, text.LineHeight);
-        var baselineOffset = TextMetrics.GetBaselineOffset(text.Font, lineHeight);
         using var paint = CreatePaint(solid, SKPaintStyle.Fill);
         paint.IsDither = true;
+        var provider = SkiaRegistration.TextMetricsProvider;
+        using var scope = TextLayoutProviderContext.Current is { } current && !ReferenceEquals(current, provider)
+            ? TextLayoutProviderContext.Suppress() : null;
+        if (!ReferenceEquals(TextLayoutProviderContext.Current, provider) ||
+            !provider.TryDraw(text, _canvas, origin, paint, _dpiScale))
+            DrawPortableText(text, origin, paint);
+        foreach (var rect in text.GetDecorationRects(origin))
+            _canvas.DrawRect(ToSkRect(rect), paint);
+    }
 
-        for (var lineIndex = 0; lineIndex < lines.Count; lineIndex++)
+    // Standalone callers can measure with the portable provider. Paint those same advances,
+    // as Direct2D does when its native layout scope is absent (e.g. during a capture).
+    private void DrawPortableText(TextLayout text, Point origin, SKPaint paint)
+    {
+        var lines = text.GetPortableVisualLines();
+        var height = TextMetrics.GetLineHeight(text.Font, text.LineHeight);
+        var baseline = TextMetrics.GetBaselineOffset(text.Font, height);
+        for (var i = 0; i < lines.Count; i++)
         {
-            var line = lines[lineIndex];
-            var indent = text.GetLineIndent(lineIndex);
-            var x = origin.X + indent + GetTextAlignmentOffset(text, line.Width + indent);
-            var baseline = origin.Y + lineIndex * lineHeight + baselineOffset;
-            foreach (var visualRune in text.EnumerateVisualRunes(line))
+            var line = lines[i];
+            var x = text.GetLineOriginX(origin.X, i, line.Width);
+            var y = MathF.Round((origin.Y + i * height + baseline) * _dpiScale) / _dpiScale;
+            foreach (var rune in line.Runes)
             {
-                var rune = visualRune.Glyph;
-                using var skFont = SkiaRegistration.TextMetricsProvider.CreateFont(text.Font, rune.Value);
-                _canvas.DrawText(
-                    rune.ToString(),
-                    SnapToPhysicalPixel(x),
-                    SnapToPhysicalPixel(baseline),
-                    SKTextAlign.Left,
-                    skFont,
-                    paint);
-                x += visualRune.Advance;
+                var glyph = rune.Glyph.ToString();
+                using var font = SkiaRegistration.TextMetricsProvider.CreateFontForText(text.Font, glyph);
+                _canvas.DrawText(glyph, MathF.Round(x * _dpiScale) / _dpiScale, y, SKTextAlign.Left, font, paint);
+                x += rune.Advance;
             }
         }
-
-        using var decorationPaint = CreatePaint(solid, SKPaintStyle.Fill);
-        foreach (var rect in text.GetDecorationRects(origin))
-            _canvas.DrawRect(ToSkRect(rect), decorationPaint);
     }
 
     public void DrawImage(Image image, Rect dest, Rect? source = null)
@@ -486,20 +486,6 @@ internal sealed class SkiaRenderContext : IRenderContext, IDpiResizableRenderCon
 
     private static SKPoint ToSkPoint(Point point)
         => new(point.X, point.Y);
-
-    private float SnapToPhysicalPixel(float value)
-        => MathF.Round(value * _dpiScale) / _dpiScale;
-
-    private static float GetTextAlignmentOffset(TextLayout text, float lineWidth)
-    {
-        if (!float.IsFinite(text.MaxSize.Width) || text.MaxSize.Width <= lineWidth) return 0;
-        return text.Alignment switch
-        {
-            TextAlignment.Center => (text.MaxSize.Width - lineWidth) / 2f,
-            TextAlignment.Right => text.MaxSize.Width - lineWidth,
-            _ => 0
-        };
-    }
 
     private static SKMatrix ToSkMatrix(Matrix3x2 matrix)
         => new(

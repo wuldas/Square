@@ -914,12 +914,10 @@ public sealed class DisplayTree
                 .Select(cluster =>
                 {
                     var bounds = cluster.Bounds.Offset(command.Origin.X, command.Origin.Y);
-                    var glyph = TextMetrics.GetGlyphMetrics(command.Text.Font, cluster.Rune).InkBounds;
-                    var ink = new Rect(
-                        bounds.X + glyph.X,
-                        bounds.Y + TextMetrics.GetBaselineOffset(command.Text.Font, cluster.Bounds.Height) + glyph.Y,
-                        glyph.Width,
-                        glyph.Height);
+                    var ink = cluster.InkBounds is { } shaped
+                        ? shaped.Offset(command.Origin.X, command.Origin.Y)
+                        : TextMetrics.GetGlyphBoundsInLine(command.Text.Font, cluster.Rune, bounds.Height)
+                            .Offset(bounds.X, bounds.Y);
                     var selection = ink.IsEmpty ? bounds : Rect.Union(bounds, ink);
                     return new TextCharacterFragment(
                         cluster.StartOffset,

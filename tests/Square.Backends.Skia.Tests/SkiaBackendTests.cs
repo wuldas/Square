@@ -467,9 +467,12 @@ public sealed class SkiaBackendTests
         Assert.InRange(inkCenter - button.Geometry.Center.Y, 0, 0.5f);
     }
 
-    [Fact]
-    public void BootstrapButtonsDoNotRenderTextAboveCenterOnSkia()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BootstrapButtonsDoNotRenderTextAboveCenterOnSkia(bool useShapedLayout)
     {
+        using var scope = useShapedLayout ? TextLayoutProviderContext.Push(new SkiaBackendFactory().TextLayoutProvider) : null;
         var root = new View { Geometry = new Rect(0, 0, 190, 130) };
         var primary = new Button("Sign in") { Geometry = new Rect(2, 3, 180, 38) };
         var secondary = new Button("Save changes") { Geometry = new Rect(2, 46, 180, 38) };

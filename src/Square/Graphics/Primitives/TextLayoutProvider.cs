@@ -55,7 +55,11 @@ public readonly record struct TextLayoutCluster(
     int EndOffset,
     Rune Rune,
     Rect Bounds,
-    BidiDirection Direction);
+    BidiDirection Direction)
+{
+    // Actual shaped ink in layout coordinates when the provider supplies positioned glyphs.
+    internal Rect? InkBounds { get; init; }
+}
 
 /// <summary>将权威文本布局提供器限定到当前异步/线程执行上下文。</summary>
 public static class TextLayoutProviderContext

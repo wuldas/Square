@@ -1790,6 +1790,8 @@ public sealed class TextLayout
 避免布局与绘制分别使用不同字体度量。Direct2D 后端使用有界 DirectWrite snapshot cache；不支持的
 布局选项返回 `false` 并整体回退 Square 默认实现。
 
+桌面 `SkiaBackendFactory.TextLayoutProvider` 提供 HarfBuzz 整形布局。使用 `UseSkiaBackend()` 的桌面应用由宿主启用该提供器。直接创建离屏上下文时，用 `using var scope = TextLayoutProviderContext.Push(factory.TextLayoutProvider);` 包住测量、显示树构建和绘制，即可让三者共用字形位置。
+
 ### IRenderBackendFactory / RenderBackendRegistry
 
 ```csharp

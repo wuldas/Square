@@ -2741,9 +2741,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         for (var lineIndex = 0; lineIndex < lines.Count; lineIndex++)
         {
             var line = lines[lineIndex];
-            var indent = textLayout.GetLineIndent(lineIndex);
-            var x = (int)Math.Round(origin.X + indent +
-                GetTextAlignmentOffset(textLayout, line.Width + indent));
+            var x = (int)Math.Round(textLayout.GetLineOriginX(origin.X, lineIndex, line.Width));
             var y = (int)Math.Round(origin.Y + lineIndex * lineHeight);
             foreach (var rune in textLayout.EnumerateVisualRunes(line))
             {
@@ -2762,15 +2760,13 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         var descent = textLayout.UsesNaturalLineHeight
             ? (int)MathF.Ceiling(TextMetrics.GetFontMetrics(physicalFont).Descent) : 0;
         // Match measurement in logical coordinates; scale only glyph rasterization and placement.
-        var lines = TextWrapping.Wrap(textLayout.Text, textLayout.MaxSize.Width, (_, rune) =>
-            TextLayout.MeasureRuneAdvance(rune, textLayout.Font), textLayout.WrappingOptions);
+        var lines = textLayout.GetPortableVisualLines();
         var smallText = textLayout.Font.Size <= SmallTextMaxSize;
 
         for (var lineIndex = 0; lineIndex < lines.Count; lineIndex++)
         {
             var line = lines[lineIndex];
-            var indent = textLayout.GetLineIndent(lineIndex);
-            var x = origin.X + (indent + GetTextAlignmentOffset(textLayout, line.Width + indent)) * _dpiScale;
+            var x = origin.X + textLayout.GetLineOriginX(0, lineIndex, line.Width) * _dpiScale;
             // Anchor small text as a run so moving it preserves the gaps between glyphs.
             if (smallText) x = MathF.Floor(x + 0.5f);
             // Snap the shared baseline before adding glyph bearings: at a half pixel,
@@ -2784,7 +2780,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
                 var bottom = (int)MathF.Ceiling(lineTop + lineHeight - 0.5f);
                 baselineY = Math.Min(baselineY, bottom - descent);
             }
-            foreach (var visualRune in textLayout.EnumerateVisualRunes(line))
+            foreach (var visualRune in line.Runes)
             {
                 var rune = visualRune.Glyph;
                 var advance = visualRune.Advance * _dpiScale;
@@ -2854,17 +2850,6 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         var scaled = ScaleTextLayout(textLayout);
         foreach (var rect in scaled.GetDecorationRects(origin))
             BlendRect(rect, color);
-    }
-
-    private static float GetTextAlignmentOffset(TextLayout text, float lineWidth)
-    {
-        if (!float.IsFinite(text.MaxSize.Width) || text.MaxSize.Width <= lineWidth) return 0;
-        return text.Alignment switch
-        {
-            TextAlignment.Center => (text.MaxSize.Width - lineWidth) / 2f,
-            TextAlignment.Right => text.MaxSize.Width - lineWidth,
-            _ => 0
-        };
     }
 
     private void DrawGlyph(char c, int x, int y, int pixelSize, Color color)

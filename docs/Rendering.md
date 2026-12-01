@@ -37,9 +37,7 @@ BGRA 帧回调呈现。应用可调用 `window.UseSkiaBackend()` 选择它。该
 不声明 dirty-region 支持。项目会按 `SquareTargetPlatform` 选择 Win32 或 Linux 原生资产，后端包
 应按目标平台构建；GPU Skia 与 NativeAOT 兼容性仍需单独验证。
 
-注册 Skia 后端后，`TextMetrics` 会以 `SKFont.Metrics` 和 Skia glyph bounds 作为字体度量基准。
-`TextLayout`、字符 fragment、选择区、光标、RichText 和 DrawCommand dirty bounds 共用该度量；
-CSS `line-height` 仍控制行进距离，Skia font bounds 用于计算行盒内 baseline 与实际墨迹范围。
+桌面 Skia 使用 `SKFont.Metrics` 定位 CSS 行盒内的基线。后端按 HarfBuzz 的字形簇步进换行，再用 `SKTextBlob` 绘制已定位的字形。`TextLayout`、选区、光标和重绘边界复用同一份布局。独立离屏上下文的用法见 [TextLayout API](API-Reference.md#textlayout)。
 
 Direct2D 后端位于独立的 `Square.Backends.Direct2D` 包，仅支持 Windows/Win32。它使用
 `ID2D1HwndRenderTarget` 直接绘制窗口，并由 DirectWrite 为支持的文本统一提供 shaping、字体回退、

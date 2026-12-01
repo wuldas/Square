@@ -469,16 +469,14 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
 
         var lineHeight = TextMetrics.GetLineHeight(text.Font, text.LineHeight);
         var baselineOffset = TextMetrics.GetBaselineOffset(text.Font, lineHeight);
-        var lines = TextWrapping.Wrap(text.Text, text.MaxSize.Width, (offset, rune) =>
-            TextLayout.MeasureRuneAdvance(rune, text.Font), text.WrappingOptions);
+        var lines = text.GetPortableVisualLines();
 
         for (var lineIndex = 0; lineIndex < lines.Count; lineIndex++)
         {
             var line = lines[lineIndex];
-            var indent = text.GetLineIndent(lineIndex);
-            var x = origin.X + indent + GetTextAlignmentOffset(text, line.Width + indent);
+            var x = text.GetLineOriginX(origin.X, lineIndex, line.Width);
             var y = origin.Y + lineIndex * lineHeight + baselineOffset;
-            foreach (var visualRune in text.EnumerateVisualRunes(line))
+            foreach (var visualRune in line.Runes)
             {
                 var rune = visualRune.Glyph;
                 var advance = visualRune.Advance;
@@ -749,16 +747,14 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
         var physicalFont = text.Font.WithSize(text.Font.Size * DpiScale);
         var baselineOffset = TextMetrics.GetBaselineOffset(physicalFont, lineHeight);
         // Match measurement in logical coordinates; scale only glyph rasterization and placement.
-        var lines = TextWrapping.Wrap(text.Text, text.MaxSize.Width, (_, rune) =>
-            TextLayout.MeasureRuneAdvance(rune, text.Font), text.WrappingOptions);
+        var lines = text.GetPortableVisualLines();
 
         for (var lineIndex = 0; lineIndex < lines.Count; lineIndex++)
         {
             var line = lines[lineIndex];
-            var indent = text.GetLineIndent(lineIndex);
-            var x = physicalOrigin.X + (indent + GetTextAlignmentOffset(text, line.Width + indent)) * DpiScale;
+            var x = physicalOrigin.X + text.GetLineOriginX(0, lineIndex, line.Width) * DpiScale;
             var y = physicalOrigin.Y + lineIndex * lineHeight + baselineOffset;
-            foreach (var visualRune in text.EnumerateVisualRunes(line))
+            foreach (var visualRune in line.Runes)
             {
                 var rune = visualRune.Glyph;
                 var advance = visualRune.Advance * DpiScale;
@@ -796,17 +792,6 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
             }
         }
 
-    }
-
-    private static float GetTextAlignmentOffset(TextLayout text, float lineWidth)
-    {
-        if (!float.IsFinite(text.MaxSize.Width) || text.MaxSize.Width <= lineWidth) return 0;
-        return text.Alignment switch
-        {
-            TextAlignment.Center => (text.MaxSize.Width - lineWidth) / 2f,
-            TextAlignment.Right => text.MaxSize.Width - lineWidth,
-            _ => 0
-        };
     }
 
     private bool IsDpiOnlyTransform()

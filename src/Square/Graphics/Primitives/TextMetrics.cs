@@ -72,8 +72,10 @@ public static class TextMetrics
 
     /// <summary>计算行盒顶部到基线的偏移。</summary>
     public static float GetBaselineOffset(Font font, float lineHeight)
+        => GetBaselineOffset(GetFontMetrics(font), lineHeight);
+
+    internal static float GetBaselineOffset(FontMetrics metrics, float lineHeight)
     {
-        var metrics = GetFontMetrics(font);
         var ascent = Math.Max(0, -metrics.Ascent);
         var descent = Math.Max(0, metrics.Descent);
         return (lineHeight - ascent - descent) / 2f + ascent;

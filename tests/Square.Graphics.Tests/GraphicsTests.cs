@@ -207,6 +207,33 @@ public class SizeTests
 public class TextLayoutTests
 {
     [Theory]
+    [InlineData("e\u0301")]
+    [InlineData("👩‍💻")]
+    [InlineData("🇨🇳")]
+    public void EmergencyWrapKeepsWholeGraphemes(string grapheme)
+    {
+        var lines = TextWrapping.Wrap(grapheme + "X", 1, (_, _) => 10);
+        Assert.Equal(new[] { (0, grapheme.Length), (grapheme.Length, grapheme.Length + 1) },
+            lines.Select(line => (line.StartOffset, line.EndOffset)));
+    }
+
+    [Fact]
+    public void SoftWrapTrimsCollapsibleSpacesAndKeepsNonBreakingWordsTogether()
+    {
+        var lines = TextWrapping.Wrap("A B\u00a0C   ", 4, (_, _) => 1,
+            new TextWrappingOptions(CollapseNewlines: true));
+        Assert.Equal(new[] { new TextLineRange(0, 1, 1), new TextLineRange(2, 5, 3) }, lines);
+    }
+
+    [Fact]
+    public void PreservedCrLfIsOneHardBreakWithSourceOffsets()
+    {
+        var layout = new TextLayout { Text = "\r\nA\rB\n", WhiteSpace = TextWhiteSpaceMode.PreLine, CollapseNewlines = true };
+        Assert.Equal(new[] { (0, 0), (2, 3), (4, 5), (6, 6) },
+            layout.GetVisualLines().Select(line => (line.LogicalRange.StartOffset, line.LogicalRange.EndOffset)));
+    }
+
+    [Theory]
     [InlineData(11f, 10)]
     [InlineData(10.96875f, 9)]
     public void WrappingToleratesAdvanceRoundingButPreservesRealOverflow(float maxWidth, int firstLineEnd)

@@ -109,6 +109,10 @@ public sealed class TextLayout
 - 行高 = `font.Size * line-height`
 - 对齐：left / center / right
 
+桌面 Skia 先按方向、脚本和字体分段，用 HarfBuzz 生成字形编号、位移和步进，再用字形簇的宽度换行。绘制、选区和光标共用这次布局，偏移保留为原文的 UTF-16 索引。正 `letter-spacing` 关闭可选的 `liga` 连字。公共断行器和 HTML 窄栏在词太长时按字素簇换行，组合音标、旗帜和 ZWJ emoji 可以作为一个单元移到下一行。字形是否可见取决于字体覆盖。
+
+这里对照的是 SkiaSharp 4.150.1 的 HarfBuzz 字体缩放、字形偏移和 SkParagraph 的先整形再断行顺序。双向分段使用 Square 的 `BidiText`，断行机会使用 Square 的空白和 CJK 规则。完整的 ICU 双向控制符和语言词典断行仍属 M7。[SKShaper 源码](https://github.com/mono/SkiaSharp/blob/c3e4f4c20e1f23ab74d31a8838a5bd6dc55365f2/source/SkiaSharp.HarfBuzz/SkiaSharp.HarfBuzz/SKShaper.cs#L54-L100) · [SkParagraph 断行源码](https://github.com/mono/skia/blob/0aa2d542e833ffd1d4d1b68a5152375e7f65ce11/modules/skparagraph/src/TextWrapper.cpp#L52-L74)
+
 ### 5.3 完整排版（M7）
 
 - BiDi 算法
