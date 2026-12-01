@@ -64,7 +64,10 @@ internal static class MarkdownRenderer
             IsEnabled = false
         };
         marker.ClassList.Add("markdown-task-marker");
-        return marker;
+        var gutter = CreateView("markdown-list-marker");
+        gutter.ClassList.Add("markdown-task-gutter");
+        gutter.Children.Add(marker);
+        return gutter;
     }
 
     private static Element CreateCodeBlock(MarkdownCodeBlock code)
@@ -157,7 +160,6 @@ internal static class MarkdownRenderer
                 var codeContainer = CreateView("markdown-inline-code");
                 codeContainer.Children.Add(CreateInlineText(
                     code.Code,
-                    blockClass,
                     "markdown-inline-code-text",
                     inheritedClass));
                 container.Children.Add(codeContainer);

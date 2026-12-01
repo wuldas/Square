@@ -190,6 +190,67 @@ public class MarkdownDocumentTests
     }
 
     [Fact]
+    public void TaskMarkersAlignWithTheFirstLineAndUseTheRegularListGutter()
+    {
+        var viewer = new MarkdownViewer { Content = "- Plain\n- [x] Done\n- [ ] A long task that wraps onto a second line" };
+        var window = new Square.Hosting.AppWindow("Markdown layout");
+        window.Load(viewer);
+        viewer.BuildElementTree();
+        ((IComponentLifecycle)viewer).OnAttached();
+        try
+        {
+            CssStyleReconciler.Flush();
+            new LayoutEngine().Arrange(viewer, new Rect(0, 0, 150, 220));
+            var rows = viewer.QueryAll<View>().Where(e => e.ClassList.Contains("markdown-list-item")).ToArray();
+            var regular = Assert.Single(rows[0].Children[1].QueryAll<Square.Controls.Text>());
+            Assert.Equal(rows[0].Geometry.Height, rows[1].Geometry.Height);
+            Assert.True(rows[2].Geometry.Height > rows[1].Geometry.Height);
+            foreach (var row in rows.Skip(1))
+            {
+                var marker = Assert.Single(row.QueryAll<CheckBox>());
+                var label = Assert.Single(row.Children[1].QueryAll<Square.Controls.Text>());
+                Assert.Equal(regular.Geometry.Left, label.Geometry.Left);
+                Assert.Equal(8, label.Geometry.Left - marker.Geometry.Right);
+                Assert.InRange(Math.Abs(marker.Geometry.Center.Y - (label.Geometry.Top + regular.Geometry.Height / 2)), 0, 1);
+            }
+        }
+        finally { CssStyleReconciler.UnregisterScopesForTree(window.WindowDocument.DocumentElement); }
+    }
+
+    [Fact]
+    public void InlineCodeSharesTheTextBaselineAndWrapsInsideANarrowParagraph()
+    {
+        var viewer = new MarkdownViewer { Content = "# Title `code`\n\n`longIdentifierWithTwo  Spaces`" };
+        var window = new Square.Hosting.AppWindow("Inline code");
+        window.Load(viewer);
+        viewer.BuildElementTree();
+        ((IComponentLifecycle)viewer).OnAttached();
+        try
+        {
+            CssStyleReconciler.Flush();
+            var layout = new LayoutEngine();
+            layout.Arrange(viewer, new Rect(0, 0, 400, 200));
+            var texts = viewer.QueryAll<Square.Controls.Text>();
+            var heading = Assert.Single(texts, e => e.TextContent.StartsWith("Title", StringComparison.Ordinal));
+            var code = Assert.Single(texts, e => e.TextContent == "code");
+            Assert.InRange(Math.Abs(Baseline(heading) - Baseline(code)), 0, 1);
+            layout.Arrange(viewer, new Rect(0, 0, 118, 220));
+            var longCode = Assert.Single(texts, e => e.TextContent.Contains("  ", StringComparison.Ordinal));
+            Assert.True(longCode.Geometry.Height >= 40);
+            Assert.True(longCode.Geometry.Right <= longCode.Parent!.Geometry.Right);
+            Assert.True(longCode.Parent.Geometry.Right <= viewer.Geometry.Right);
+        }
+        finally { CssStyleReconciler.UnregisterScopesForTree(window.WindowDocument.DocumentElement); }
+
+        static float Baseline(Square.Controls.Text text)
+        {
+            var font = ControlDrawing.ResolveFont(text, text.FontSize);
+            var height = ControlDrawing.GetStyledLineHeight(text, font.Size);
+            return text.Geometry.Top + TextMetrics.GetBaselineOffset(font, height);
+        }
+    }
+
+    [Fact]
     public void TableOccupiesLayoutSpaceBeforeFollowingContent()
     {
         var viewer = new MarkdownViewer

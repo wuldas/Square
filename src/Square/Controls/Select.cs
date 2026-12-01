@@ -81,6 +81,13 @@ public class Select : UIElement, IPopupElement, ITextSelectable
         ControlDrawing.UsesWidgetAppearance(this) ? new Size(54, 17) : new Size(200, 36);
 
     /// <inheritdoc/>
+    public override void Arrange(Rect finalRect)
+    {
+        base.Arrange(finalRect);
+        if (IsPopupOpen && _dropdownList.Geometry != PopupBounds) SyncDropdownGeometry();
+    }
+
+    /// <inheritdoc/>
     public override void Paint(IRenderContext ctx)
     {
         var value = string.IsNullOrEmpty(Value) ? Placeholder : Value;
@@ -313,11 +320,6 @@ public class Select : UIElement, IPopupElement, ITextSelectable
     private void SyncDropdownGeometry()
     {
         var popup = GetDropDownRect();
-        var relativeTop = Geometry.Height + 2;
-        _dropdownList.Style.SetCascaded("left", "0px", int.MinValue);
-        _dropdownList.Style.SetCascaded("top", $"{relativeTop}px", int.MinValue);
-        _dropdownList.Style.SetCascaded("width", $"{popup.Width}px", int.MinValue);
-        _dropdownList.Style.SetCascaded("height", $"{popup.Height}px", int.MinValue);
         _dropdownList.Geometry = popup;
         var rowWidth = Math.Max(0, popup.Width - PopupBorder);
         for (var i = 0; i < _dropdownList.Children.Count; i++)
@@ -421,7 +423,8 @@ public class Select : UIElement, IPopupElement, ITextSelectable
     private Rect GetDropDownRect() => new(Geometry.X, Geometry.Bottom + 2, Geometry.Width,
         Math.Min(Options.Length * OptionHeight + PopupBorder, MaxDropdownHeight));
 
-    private sealed class DropdownList : List { }
+    // Select arranges this popup. It remains in Children for input and scrollbar routing.
+    internal sealed class DropdownList : List { }
 
     private sealed class DropdownItem : ListItem
     {

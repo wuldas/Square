@@ -9,6 +9,8 @@ using Square.Graphics;
 using Square.Hosting;
 using Square.Platform;
 using Square.Rendering;
+using Square.Rendering.Commands;
+using Square.Rendering.Tree;
 using Square.Runtime;
 using Square.Runtime.Binding;
 using Square.Resources;
@@ -820,6 +822,34 @@ public class M1IntegrationTests
         Assert.Equal("A日B", input.SelectedText);
         Assert.True(input.DeleteSelection());
         Assert.Equal("", input.Value);
+    }
+
+    [Fact]
+    public void PasswordPaintUsesCircularGeometryAndKeepsHitTestingAndSelectionOnTheDots()
+    {
+        var input = new Input { Type = "password", Value = "abc", Geometry = new Rect(0, 0, 180, 32) };
+        input.SetSelection(1, 2);
+        var commands = new List<DrawCommand>();
+        using var recorder = new CommandCollector(commands);
+        input.Paint(recorder);
+        Assert.Empty(commands.OfType<DrawTextCommand>());
+        var dots = commands.OfType<FillGeometryCommand>().Where(c => c.Geometry is EllipseGeometry).ToArray();
+        Assert.Equal(3, dots.Length);
+        Assert.Equal(input.SelectionForeground, Assert.IsType<SolidColorBrush>(dots[1].Brush).Color);
+        var first = Assert.IsType<EllipseGeometry>(dots[0].Geometry);
+        var second = Assert.IsType<EllipseGeometry>(dots[1].Geometry);
+        Assert.True(first.RadiusX > 0);
+        Assert.Equal(first.RadiusX, first.RadiusY);
+        Assert.Equal(input.Geometry.Center.Y, first.Center.Y);
+        input.HandlePointerDown(new Point(second.Center.X - 1, second.Center.Y));
+        Assert.Equal(1, input.CaretIndex);
+        input.HandlePointerUp(new Point(second.Center.X - 1, second.Center.Y));
+        Assert.InRange(input.CaretRect.X, first.Center.X, second.Center.X);
+        input.Value = "";
+        input.Placeholder = "Password";
+        commands.Clear();
+        input.Paint(recorder);
+        Assert.Equal("Password", Assert.Single(commands.OfType<DrawTextCommand>()).Text.Text);
     }
 
     [Fact]
@@ -1929,6 +1959,38 @@ public class M1IntegrationTests
         canvas.Paint(new RecordingRenderContext());
 
         Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public void SelectPopupKeepsTheFieldAndFollowingSiblingInPlace()
+    {
+        var root = new View();
+        root.Style.CssText = "display:flex; flex-direction:column; gap:8px";
+        var field = new Select { Value = "Blue", Options = ["Blue", "Green", "Orange"] };
+        var next = new Button("Next");
+        root.Children.Add(field);
+        root.Children.Add(next);
+        new CssEngine().ApplyStylesToTree(root);
+        var layout = new LayoutEngine();
+        layout.EnableRetainedFlexLayout();
+        var bounds = new Rect(0, 0, 220, 180);
+        layout.Arrange(root, bounds);
+        var closed = field.Geometry;
+        var nextClosed = next.Geometry;
+        field.HandlePointerDown(closed.Center);
+        layout.Arrange(root, bounds);
+        Assert.True(field.IsOpen);
+        Assert.Equal(closed, field.Geometry);
+        Assert.Equal(nextClosed, next.Geometry);
+        Assert.Equal(field.PopupBounds, Assert.Single(field.Children).Geometry);
+        layout.Arrange(root, new Rect(10, 8, 260, 180));
+        Assert.Equal(field.PopupBounds, field.Children[0].Geometry);
+        field.HandlePointerDown(new Point(field.PopupBounds.Left + 8, field.PopupBounds.Top + 48));
+        Assert.False(field.IsOpen);
+        Assert.Equal("Green", field.Value);
+        layout.Arrange(root, bounds);
+        Assert.Equal(closed, field.Geometry);
+        Assert.Equal(nextClosed, next.Geometry);
     }
 
     [Fact]

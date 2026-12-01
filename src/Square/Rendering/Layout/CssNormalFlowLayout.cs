@@ -159,7 +159,7 @@ public sealed partial class LayoutEngine
                     inline.Add(new CssFlowItem(container, text));
                 continue;
             }
-            if (!child.IsVisible || CssKeyword(child, "display") == "none") continue;
+            if (!IsNormalLayoutChild(child) || CssKeyword(child, "display") == "none") continue;
             var position = CssKeyword(child, "position");
             if (position == "fixed")
             {
@@ -256,7 +256,7 @@ public sealed partial class LayoutEngine
         {
             // display:none 子元素不参与排列，其 Geometry 是上一帧的陈旧值，
             // 不得计入可滚动溢出（与 !IsVisible 跳过同理）。
-            if (!child.IsVisible || CssKeyword(child, "display") == "none" ||
+            if (!IsNormalLayoutChild(child) || CssKeyword(child, "display") == "none" ||
                 ElementLayoutStore.TryGet(child, out var data) && data.IsFixedRoot) continue;
             right = Math.Max(right, child.Geometry.Right - viewport.X);
             bottom = Math.Max(bottom, child.Geometry.Bottom - viewport.Y);
@@ -322,7 +322,7 @@ public sealed partial class LayoutEngine
             return proxyHeight;
         }
 
-        if (element.Children.Count > 0 || HasFlowContent(element))
+        if (element.Children.Count > 0 && element.Children is not [Select.DropdownList] || HasFlowContent(element))
         {
             var contentHeight = LayoutContainerContents(element, borderBounds, box, childContainingBlock, plan);
             naturalHeight = contentHeight + box.PaddingTop + box.PaddingBottom + box.BorderTop + box.BorderBottom;

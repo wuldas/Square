@@ -603,6 +603,8 @@ public sealed partial class LayoutEngine
             if (visibleCount == 0)
             {
                 YGNodeSetMeasureFunc(node, LeafMeasureCallback);
+                if (element is Square.Controls.Text or Link)
+                    YGNodeSetBaselineFunc(node, TextBaselineCallback);
             }
             else
             {
@@ -737,6 +739,15 @@ public sealed partial class LayoutEngine
             Width = Sanitize(w),
             Height = Sanitize(h)
         };
+    }
+
+    // Text and Link paint from the first line's baseline, including when a run wraps.
+    private static float TextBaselineCallback(YogaNode node, float width, float height)
+    {
+        var element = (Element)YGNodeGetContext(node)!;
+        var defaultSize = element is Square.Controls.Text text ? text.FontSize : ((Link)element).FontSize;
+        var font = ControlDrawing.ResolveFont(element, defaultSize);
+        return TextMetrics.GetBaselineOffset(font, ControlDrawing.GetStyledLineHeight(element, font.Size));
     }
 
     private YGSize GridHostMeasureCallback(
@@ -1449,7 +1460,7 @@ public sealed partial class LayoutEngine
         foreach (var child in element.Children)
         {
             // display:none 子元素不参与排列，Geometry 是陈旧值，与 !IsVisible 同理跳过。
-            if (!child.IsVisible || child.IsFixedPositioned() ||
+            if (!IsNormalLayoutChild(child) || child.IsFixedPositioned() ||
                 CssKeyword(child, "display") == "none") continue;
             right = Math.Max(right, child.Geometry.Right - viewport.X);
             bottom = Math.Max(bottom, child.Geometry.Bottom - viewport.Y);
@@ -2593,6 +2604,9 @@ public sealed partial class LayoutEngine
         return count;
     }
 
+    // Select's option list stays in the element tree for hit testing; Select.Arrange owns its popup geometry.
+    private static bool IsNormalLayoutChild(Element child) => child.IsVisible && child is not Select.DropdownList;
+
     private static (Element[] Array, int Count) RentVisibleChildren(Element element)
     {
         Element marker = null!;
@@ -2604,7 +2618,7 @@ public sealed partial class LayoutEngine
         if (hasMarker) array[count++] = marker!;
         foreach (var child in element.Children)
         {
-            if (child.IsVisible)
+            if (IsNormalLayoutChild(child))
                 array[count++] = child;
         }
         return (array, count);
@@ -2620,7 +2634,7 @@ public sealed partial class LayoutEngine
         var result = new List<Element>();
         foreach (var child in element.Children)
         {
-            if (child.IsVisible)
+            if (IsNormalLayoutChild(child))
                 result.Add(child);
         }
         return result;

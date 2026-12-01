@@ -196,7 +196,7 @@ public abstract class TextEditorBase : UIElement, ITextEditor, ITextInputClient
         set => SetProperty(nameof(Placeholder), value);
     }
 
-    /// <summary>用于绘制的显示文本（如密码框替换为星号）。</summary>
+    /// <summary>用于排版和绘制的显示文本（密码框使用遮罩字符）。</summary>
     protected virtual string DisplayValue => Value;
 
     /// <inheritdoc/>
@@ -273,17 +273,26 @@ public abstract class TextEditorBase : UIElement, ITextEditor, ITextInputClient
         {
             var displayValue = DisplayValue;
             var selectionRects = GetSelectionRects(displayValue);
-            ControlDrawing.DrawText(context, this, displayValue, GetTextOrigin(fontSize, lineHeight), textColor,
-                fontSize, lineHeight, maxSize: textMaxSize);
+            var origin = GetTextOrigin(fontSize, lineHeight);
+            var mask = this is Input { Type: "password" };
+            if (!mask)
+                ControlDrawing.DrawText(context, this, displayValue, origin, textColor,
+                    fontSize, lineHeight, maxSize: textMaxSize);
             foreach (var rect in selectionRects)
                 context.FillRect(rect, new SolidColorBrush(selectionBackground));
-            foreach (var rect in selectionRects)
+            if (mask)
             {
-                context.PushClip(rect);
-                ControlDrawing.DrawText(
-                    context, this, displayValue, GetTextOrigin(fontSize, lineHeight),
-                    selectionForeground, fontSize, lineHeight, useStyledColor: false, maxSize: textMaxSize);
-                context.PopClip();
+                DrawPasswordDots(context, displayValue, origin, fontSize, lineHeight, textViewport, textColor, selectionForeground);
+            }
+            else
+            {
+                foreach (var rect in selectionRects)
+                {
+                    context.PushClip(rect);
+                    ControlDrawing.DrawText(context, this, displayValue, origin,
+                        selectionForeground, fontSize, lineHeight, useStyledColor: false, maxSize: textMaxSize);
+                    context.PopClip();
+                }
             }
         }
 
@@ -294,6 +303,36 @@ public abstract class TextEditorBase : UIElement, ITextEditor, ITextInputClient
         }
 
         context.PopClip();
+    }
+
+    private void DrawPasswordDots(IRenderContext context, string mask, Point origin, float fontSize, float lineHeight,
+        Rect viewport, Color foreground, Color selectionForeground)
+    {
+        var normal = Brush.FromColor(foreground);
+        var selected = Brush.FromColor(selectionForeground);
+        var layout = CreateEditorTextLayout(mask, fontSize, lineHeight);
+        if (layout.TryGetAuthoritativeSnapshot(out var snapshot))
+        {
+            foreach (var line in snapshot.Lines)
+                foreach (var cell in line.Clusters)
+                    DrawDot(cell.Bounds.Offset(origin.X, origin.Y), cell.StartOffset);
+        }
+        else
+        {
+            // Portable single-line editing advances from the same origin in HitTestLine and MeasureRange.
+            var advance = MeasureCharacterAdvance(mask.AsSpan(0, 1));
+            for (var i = 0; i < mask.Length; i++)
+                DrawDot(new Rect(origin.X + i * advance, origin.Y, advance, lineHeight), i);
+        }
+
+        void DrawDot(Rect cell, int offset)
+        {
+            if (!cell.IntersectsWith(viewport)) return;
+            var radius = Math.Min(fontSize * 0.18f, Math.Min(cell.Width * 0.4f, cell.Height / 2));
+            if (radius <= 0) return;
+            var brush = offset >= SelectionStart && offset < SelectionEnd ? selected : normal;
+            context.FillGeometry(new EllipseGeometry(cell.Center, radius, radius), brush);
+        }
     }
 
     /// <inheritdoc/>
@@ -1246,7 +1285,7 @@ public class Input : TextEditorBase
     }
 
     /// <inheritdoc/>
-    protected override string DisplayValue => Type == "password" ? new string('*', Value.Length) : Value;
+    protected override string DisplayValue => Type == "password" ? new string('\u25CF', Value.Length) : Value;
 
     /// <inheritdoc/>
     public override bool CanCopySelection => Type != "password";
