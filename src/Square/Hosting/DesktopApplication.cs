@@ -211,6 +211,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         var window = new AppWindow(hostCreateInfo.Title, hostCreateInfo.Width, hostCreateInfo.Height)
         {
             RenderBackend = hostCreateInfo.RenderBackend,
+            SoftwareDoubleBufferingEnabled = hostCreateInfo.SoftwareDoubleBufferingEnabled,
             TitleStyle = hostCreateInfo.TitleStyle,
             BorderStyle = hostCreateInfo.BorderStyle
         };
@@ -238,6 +239,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
             PrepareSession();
             _hostCreateInfo.Title = MainWindow.Title;
             _hostCreateInfo.RenderBackend = MainWindow.RenderBackend;
+            _hostCreateInfo.SoftwareDoubleBufferingEnabled = MainWindow.SoftwareDoubleBufferingEnabled;
             _hostCreateInfo.TitleStyle = MainWindow.TitleStyle;
             _hostCreateInfo.BorderStyle = MainWindow.BorderStyle;
             var host = PlatformRegistry.Get().CreateHost(_hostCreateInfo);

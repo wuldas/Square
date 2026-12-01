@@ -20,6 +20,7 @@ using Square.UI;
 var seconds = 30;
 var warmupSeconds = 2d;
 var backend = "Software";
+bool? doubleBuffer = null;
 string? output = null;
 for (var i = 0; i < args.Length; i++)
 {
@@ -32,10 +33,17 @@ for (var i = 0; i < args.Length; i++)
         warmupSeconds = warmup;
     else if (args[i] == "--backend" && i + 1 < args.Length)
         backend = args[++i];
+    else if (args[i] == "--double-buffer" && i + 1 < args.Length)
+        doubleBuffer = args[++i].ToLowerInvariant() switch
+        {
+            "on" => true,
+            "off" => false,
+            _ => throw new ArgumentException("--double-buffer accepts on or off.")
+        };
     else if (args[i] == "--output" && i + 1 < args.Length)
         output = args[++i];
     else
-        throw new ArgumentException("Usage: Square.PerfComparison [--backend Software|Direct2D] [--seconds positive-integer] [--warmup non-negative-seconds] [--output result.json]");
+        throw new ArgumentException("Usage: Square.PerfComparison [--backend Software|Direct2D] [--double-buffer on|off] [--seconds positive-integer] [--warmup non-negative-seconds] [--output result.json]");
 }
 
 #if PLATFORM_WIN32
@@ -45,6 +53,13 @@ var (outerWidth, outerHeight) = (1440, 1240);
 #endif
 var runtimeMode = RuntimeFeature.IsDynamicCodeSupported ? "jit" : "aot";
 var window = new AppWindow($"Square CSS animation benchmark-{backend.ToLowerInvariant()}-{runtimeMode}", outerWidth, outerHeight);
+var win32Software = OperatingSystem.IsWindows() && backend.Equals("Software", StringComparison.OrdinalIgnoreCase);
+if (doubleBuffer is bool enabled)
+{
+    if (!win32Software) throw new ArgumentException("--double-buffer requires the Win32 Software backend.");
+    window.SoftwareDoubleBufferingEnabled = enabled;
+    window.Title += enabled ? " [double buffer on]" : " [double buffer off]";
+}
 window.RenderingMode = RenderMode.Auto;
 if (backend.Equals("Direct2D", StringComparison.OrdinalIgnoreCase))
 {
@@ -204,6 +219,7 @@ using (var writer = new Utf8JsonWriter(buffer))
     writer.WriteNumber("targetFps", 60);
     writer.WriteString("startedUtc", startedUtc);
     writer.WriteString("renderMode", window.RenderingMode.ToString());
+    if (win32Software) writer.WriteBoolean("softwareDoubleBufferingEnabled", window.SoftwareDoubleBufferingEnabled);
     writer.WriteEndObject();
 }
 var json = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);

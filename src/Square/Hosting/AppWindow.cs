@@ -23,6 +23,7 @@ public sealed class AppWindow : IRenderBackendApplication
     private readonly int _initialHeight;
     private string _title;
     private string _renderBackend = "Software";
+    private bool _softwareDoubleBufferingEnabled = true;
     private ScrollbarDeviceProfile _scrollbarProfile = ScrollbarDeviceProfile.Auto;
     private Size _clientSize;
     private float _dpiScale = 1f;
@@ -121,6 +122,18 @@ public sealed class AppWindow : IRenderBackendApplication
 
     /// <summary>软件渲染表面类型。</summary>
     public SoftwareRenderSurfaceKind SoftwareSurface { get; set; } = SoftwareRenderSurfaceKind.Auto;
+
+    /// <summary>Win32 Software 窗口是否使用双缓冲呈现。默认开启，在运行窗口前设置。</summary>
+    public bool SoftwareDoubleBufferingEnabled
+    {
+        get => _softwareDoubleBufferingEnabled;
+        set
+        {
+            if (_runtime?.IsRunning == true)
+                throw new InvalidOperationException("Software double buffering cannot be changed while the application is running.");
+            _softwareDoubleBufferingEnabled = value;
+        }
+    }
 
     /// <summary>窗口背景色。</summary>
     public Color Background { get; set; } = Color.White;
@@ -488,6 +501,7 @@ public sealed class AppWindow : IRenderBackendApplication
         Height = _initialHeight,
         RenderBackend = RenderBackend,
         SoftwareSurface = SoftwareSurface,
+        SoftwareDoubleBufferingEnabled = SoftwareDoubleBufferingEnabled,
         TitleStyle = TitleStyle,
         BorderStyle = BorderStyle,
         OwnerHandle = OwnerHandle,
@@ -523,6 +537,7 @@ public sealed class AppWindow : IRenderBackendApplication
         var child = new AppWindow(content.TagName, checked((int)requestedSize.Width), checked((int)requestedSize.Height))
         {
             RenderBackend = RenderBackend,
+            SoftwareDoubleBufferingEnabled = SoftwareDoubleBufferingEnabled,
             Background = Background,
             RenderingMode = RenderingMode,
             PowerSavingEnabled = PowerSavingEnabled,

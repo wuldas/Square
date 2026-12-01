@@ -232,6 +232,8 @@ public sealed class PlatformHostCreateInfo
     public string RenderBackend { get; set; } = "Software";
     /// <summary>软件渲染表面种类。</summary>
     public SoftwareRenderSurfaceKind SoftwareSurface { get; set; } = SoftwareRenderSurfaceKind.Auto;
+    /// <summary>Win32 Software 窗口是否使用双缓冲呈现，默认开启。</summary>
+    public bool SoftwareDoubleBufferingEnabled { get; set; } = true;
     /// <summary>标题栏样式。</summary>
     public TitleStyle TitleStyle { get; set; } = TitleStyle.System;
     /// <summary>边框样式。</summary>

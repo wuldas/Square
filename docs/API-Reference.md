@@ -74,6 +74,7 @@ public sealed class AppWindow
 {
     public IntPtr NativeWindow { get; }
     public bool PowerSavingEnabled { get; set; } // 默认 true
+    public bool SoftwareDoubleBufferingEnabled { get; set; } // 默认 true，仅用于 Win32 Software 呈现
     public void LoadGlobalCss(params string[] paths);
     public void LoadGlobalCssText(params string[] css);
     public void Open(Element content, Size? size = null);
@@ -146,6 +147,8 @@ private void Cancel()
 - 每个子窗口拥有独立 `UIDocument`、Dispatcher、渲染上下文和原生消息线程。
 
 `PowerSavingEnabled` 默认开启：空闲时停止帧时钟，动画使用正常宿主节拍，延迟控件帧与光标按截止时间唤醒。关闭后恢复连续 Tick；子窗口创建时继承此设置。最小化仍停止绘制，但可处理 Dispatcher 工作。完整平台行为与自定义宿主接入见 [节能与按需调度](Power-Saving.md)。
+
+`SoftwareDoubleBufferingEnabled` 在 `Run()` 前设置，子窗口继承此设置。设为 `false` 后，Win32 Software 将完成的帧直接复制到窗口 DC。直接创建平台宿主时可设置同名的 `PlatformHostCreateInfo` 属性。
 
 ### ApplicationSession — 外部事件循环宿主
 

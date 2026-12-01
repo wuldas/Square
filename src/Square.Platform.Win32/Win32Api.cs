@@ -17,6 +17,7 @@ internal static partial class Win32Api
     public const int WS_MINIMIZEBOX = 0x00020000;
     public const int WS_MAXIMIZEBOX = 0x00010000;
     public const int WS_VISIBLE = 0x10000000;
+    public const int WS_EX_COMPOSITED = 0x02000000;
     public const int SW_SHOW = 5;
     public const int SW_MINIMIZE = 6;
     public const int SW_MAXIMIZE = 3;
@@ -145,6 +146,10 @@ internal static partial class Win32Api
     [return: MarshalAs(UnmanagedType.Bool)]
     [LibraryImport("user32.dll", EntryPoint = "InvalidateRect")]
     public static partial bool InvalidateRect(IntPtr hWnd, IntPtr rect, [MarshalAs(UnmanagedType.Bool)] bool erase);
+
+    [return: MarshalAs(UnmanagedType.Bool)]
+    [LibraryImport("user32.dll", EntryPoint = "InvalidateRect")]
+    public static partial bool InvalidateRect(IntPtr hWnd, in RECT rect, [MarshalAs(UnmanagedType.Bool)] bool erase);
 
     [return: MarshalAs(UnmanagedType.Bool)]
     [LibraryImport("user32.dll", EntryPoint = "SetWindowTextW", StringMarshalling = StringMarshalling.Utf16)]
@@ -415,18 +420,14 @@ internal static partial class Win32Api
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public struct PAINTSTRUCT
+    public unsafe struct PAINTSTRUCT
     {
         public IntPtr hdc;
         public int fErase;
         public RECT rcPaint;
         public int fRestore;
         public int fIncUpdate;
-        public int reserved1;
-        public int reserved2;
-        public int reserved3;
-        public int reserved4;
-        public int reserved5;
+        public fixed byte rgbReserved[32];
     }
 
     [StructLayout(LayoutKind.Sequential)]

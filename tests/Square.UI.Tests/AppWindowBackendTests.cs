@@ -16,6 +16,19 @@ public sealed class AppWindowBackendTests
         Assert.Equal("Software", window.RenderBackend);
     }
 
+    [Fact]
+    public void SoftwareDoubleBufferingDefaultsOnAndCanBeDisabledBeforeStartup()
+    {
+        var window = new AppWindow("software");
+        Assert.True(window.CreateHostInfo().SoftwareDoubleBufferingEnabled);
+        window.SoftwareDoubleBufferingEnabled = false;
+        Assert.False(window.CreateHostInfo().SoftwareDoubleBufferingEnabled);
+
+        window.BindApplication(new Square.Runtime.Dispatcher(), new RunningRuntime());
+        Assert.Throws<InvalidOperationException>(() => window.SoftwareDoubleBufferingEnabled = true);
+        Assert.False(window.SoftwareDoubleBufferingEnabled);
+    }
+
     private sealed class RunningRuntime : IAppWindowRuntime
     {
         public bool IsRunning => true;

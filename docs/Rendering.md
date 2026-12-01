@@ -387,6 +387,8 @@ Win32 自有消息泵通过高精度 one-shot waitable timer 与 `MsgWaitForMult
 
 Win32 宿主保留帧时钟并向后端传入 `VSync=true`。帧时钟只限制提交节奏，不能替代垂直同步；Direct2D 保留 `RETAIN_CONTENTS`，不启用 `IMMEDIATELY`，避免以立即提交换取较低的 CPU 测量值。`RenderContextCreateInfo.VSync` 的公开默认值仍为 `true`，独立创建后端上下文时由调用者决定。窗口渲染默认模式仍是 `FullFrame`；外部宿主仍通过 `ApplicationSession.Tick()` 驱动会话。
 
+Win32 Software 默认使用 `WS_EX_COMPOSITED` 双缓冲窗口。提交时将帧的脏区合并到窗口的更新区域，在一次 `WM_PAINT` 中从已绘制的位图复制像素。窗口完成这次绘制后才发布更新。在 `Run()` 前设置 `window.SoftwareDoubleBufferingEnabled = false` 可改为直接复制到窗口 DC。两种模式在可见窗口提交后都通过 `DwmFlush` 等待桌面合成。布局动画样例接受 `--backend Software --double-buffer on` 或 `--double-buffer off`，并在结果 JSON 中记录所用设置。
+
 帧提交率不是屏幕扫描率；性能对比必须保留相同的同步配置。API 契约见 [waitable timer](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createwaitabletimerexw)、[消息队列等待](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-msgwaitformultipleobjectsex) 和 [Direct2D Present options](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/ne-d2d1-d2d1_present_options)。
 
 ### 9.5 CPU 热路径缓存与像素契约

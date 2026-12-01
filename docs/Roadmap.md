@@ -109,6 +109,7 @@ M2 与架构重建完成后，以下能力作为增量落地，未归入既有 M
 - **模板与文本兼容性修复**：SQV 条件链允许分支间的 ASCII 缩进空白与注释，注释词法跳过正确维护位置；静态与动态字符串 class 合并并在动态更新时保留静态部分；内建 `loaded` 事件接通元素加载生命周期；模板和文字排版保留全角空格、NBSP 等 Unicode 排版空格。
 - **DOM `Range` 与 `TextFragment`**：`Square.UI.Range` 提供最小 DOM Range 文本选择模型（`SetStart` / `SetEnd` / `SelectNodeContents` / `Collapse` / 边界点比较）；`Square.Rendering.TextFragment` 提供字符级命中测试（`HitTestOffset`），为富文本编辑与选择奠定基础。
 - **Software Renderer 性能优化**：`RenderContext` 缓存位图像素指针与尺寸、裁剪区域缓存（避免栈查找）、批量 BGRA 填充；`LayoutEngine` 与 `StyleAccessor` 同步优化。
+- Win32 Software 支持通过 `AppWindow.SoftwareDoubleBufferingEnabled` 为每个窗口选择双缓冲或直接呈现。参见 [Win32 帧调度](Rendering.md#94-win32-帧调度)。
 - **`DesktopApplication.RenderingMode`**：新增 `RenderMode` 枚举（`FullFrame` / `Auto` / `DirtyRegion`），控制每帧重绘策略，可通过 `--render-mode` 参数或 `SQUARE_RENDER_MODE` 环境变量配置。
 - **全平台按需节能**：默认开启 `AppWindow.PowerSavingEnabled`；Win32 单次定时器、X11 poll/eventfd、macOS AppKit 原生事件等待消除空闲帧轮询；Android 延迟 Choreographer、Godot 会话截止时间统一接入 `ApplicationSession.NextFrameDelay`。Dispatcher/Reconciler 可唤醒空闲宿主，内置编辑器上报光标截止时间，桌面最小化保留任务处理并停止绘制。Web 保留已有请求驱动模式。实现与验证边界见 [Power-Saving.md](Power-Saving.md)。
 - **多目标渲染与宿主路线**：将后续 WinUI XAML、HTML DOM、Android UI、SVG、PDF、Godot 等目标拆分为 `Platform Host`、`Drawing Backend`、`Native UI Adapter`、`Exporter` 四类能力。完整计划见 `docs/Rendering-Targets.md`。
