@@ -108,6 +108,7 @@ public abstract class Element : Node, IComponentLifecycle, ILayoutLifecycle, IFr
     public static event Action<Element>? StyleInvalidated;
 
     internal static event Action<Element>? GeneralStyleInvalidated;
+    internal static event Action<Element, Node, bool>? ChildListStyleInvalidated;
     internal static event Action<Element, string>? InteractionStyleInvalidated;
 
     private static int NextDebugId;
@@ -1216,7 +1217,7 @@ public abstract class Element : Node, IComponentLifecycle, ILayoutLifecycle, IFr
 
     /// <summary>是否需要为子元素映射滚动偏移。</summary>
     public bool MapsScrollOffsetForChildren() =>
-        IsScrollContainer() && (_scrollOffset.X != 0 || _scrollOffset.Y != 0);
+        (_scrollOffset.X != 0 || _scrollOffset.Y != 0) && IsScrollContainer();
 
     /// <summary>判断指定方向增量是否仍可滚动。</summary>
     public bool CanScroll(float deltaX, float deltaY)
@@ -1805,6 +1806,15 @@ public abstract class Element : Node, IComponentLifecycle, ILayoutLifecycle, IFr
         if (_invalidationSuppressionDepth > 0) return;
         StyleInvalidated?.Invoke(this);
         GeneralStyleInvalidated?.Invoke(this);
+    }
+
+    internal void InvalidateChildList(Node child, bool added)
+    {
+        if (_invalidationSuppressionDepth > 0) return;
+        _descendantClip = null;
+        StyleInvalidated?.Invoke(this);
+        ChildListStyleInvalidated?.Invoke(this, child, added);
+        InvalidateLayout();
     }
 
     private void InvalidateInteractionStyle(string pseudo)

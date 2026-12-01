@@ -10,26 +10,28 @@ public static class CssStyleReconciler
     private static readonly object Gate = new();
     private static readonly object ApplyGate = new();
     private static readonly List<StyleScope> Scopes = [];
-    private static readonly HashSet<Element> DirtyElements = [];
+    // null means replay the subtree. Child-list-only changes retain just the inserted roots.
+    private static readonly Dictionary<Element, HashSet<Element>?> PendingStyles = new(ReferenceEqualityComparer.Instance);
     [ThreadStatic]
     private static int _applying;
 
     static CssStyleReconciler()
     {
         Element.GeneralStyleInvalidated += MarkDirty;
+        Element.ChildListStyleInvalidated += MarkChildListDirty;
         Element.InteractionStyleInvalidated += MarkInteractionStyleDirty;
     }
 
     public static bool HasWork
     {
-        get { lock (Gate) return DirtyElements.Count > 0; }
+        get { lock (Gate) return PendingStyles.Count > 0; }
     }
 
     internal static bool HasWorkForTree(Element root)
     {
         ArgumentNullException.ThrowIfNull(root);
         lock (Gate)
-            return DirtyElements.Any(element => ReferenceEquals(FindTreeRoot(element), root));
+            return PendingStyles.Keys.Any(element => ReferenceEquals(FindTreeRoot(element), root));
     }
 
     internal static bool HasRunningAnimationsForTree(Element root)
@@ -103,33 +105,33 @@ public static class CssStyleReconciler
         lock (ApplyGate)
         {
             StyleScope[] scopes;
-            Element[] dirtyElements;
+            KeyValuePair<Element, HashSet<Element>?>[] changes;
             lock (Gate)
             {
-                if (DirtyElements.Count == 0) return;
+                if (PendingStyles.Count == 0) return;
                 if (root == null)
                 {
-                    dirtyElements = DirtyElements.ToArray();
-                    DirtyElements.Clear();
+                    changes = PendingStyles.ToArray();
+                    PendingStyles.Clear();
                 }
                 else
                 {
-                    dirtyElements = DirtyElements
-                        .Where(element => ReferenceEquals(FindTreeRoot(element), root))
+                    changes = PendingStyles
+                        .Where(change => ReferenceEquals(FindTreeRoot(change.Key), root))
                         .ToArray();
-                    if (dirtyElements.Length == 0) return;
-                    foreach (var element in dirtyElements)
-                        DirtyElements.Remove(element);
+                    if (changes.Length == 0) return;
+                    foreach (var change in changes)
+                        PendingStyles.Remove(change.Key);
                 }
-                var candidateScopes = Scopes
-                    .Where(scope => dirtyElements.Any(element => AreInSameStyleBranch(scope.Root, element)))
-                    .ToArray();
-                var expandToParent = candidateScopes.Any(scope => scope.Engine.HasSiblingCombinators);
-                var styleRoots = MinimizeRoots(dirtyElements
-                    .Select(element => GetStyleReplayRoot(element, expandToParent)));
                 scopes = Scopes
-                    .Where(scope => styleRoots.Any(root => AreInSameStyleBranch(scope.Root, root)))
+                    .Where(scope => changes.Any(change => AreInSameStyleBranch(scope.Root, change.Key)))
                     .ToArray();
+                var expand = scopes.Any(scope => scope.Engine.HasSiblingCombinators);
+                if (expand || changes.Any(change => change.Key is CssGeneratedPseudoElement))
+                {
+                    scopes = Scopes.Where(scope => changes.Any(change =>
+                        AreInSameStyleBranch(scope.Root, GetStyleReplayRoot(change.Key, expand)))).ToArray();
+                }
             }
             if (scopes.Length == 0) return;
 
@@ -137,8 +139,18 @@ public static class CssStyleReconciler
             try
             {
                 var expandToParent = scopes.Any(scope => scope.Engine.HasSiblingCombinators);
-                var styleRoots = MinimizeRoots(dirtyElements
-                    .Select(element => GetStyleReplayRoot(element, expandToParent)));
+                var replayChildLists = expandToParent || changes.Any(change => change.Value != null) &&
+                    scopes.Any(scope => scope.Engine.UsesChildListSelectors());
+                var roots = new List<Element>();
+                foreach (var (element, additions) in changes)
+                {
+                    if (additions == null || replayChildLists)
+                        roots.Add(GetStyleReplayRoot(element, expandToParent));
+                    else
+                        foreach (var child in additions)
+                            if (ReferenceEquals(child.Parent, element)) roots.Add(child);
+                }
+                var styleRoots = MinimizeRoots(roots);
                 var styleSnapshots = styleRoots.Select(CaptureStyleSnapshot).ToArray();
                 var pseudoElementChanges = new HashSet<Element>();
                 var scrollbarPseudoStyleChanges = new HashSet<Element>();
@@ -162,8 +174,10 @@ public static class CssStyleReconciler
                     }
                     foreach (var scopeRoot in MinimizeRoots(scopes.Select(scope => scope.Root)))
                         pseudoElementChanges.UnionWith(CssEngine.FinalizePseudoElements(scopeRoot));
-                    foreach (var scope in scopes)
-                        scope.Animations.Attach(scope.Root);
+                    var changedBranches = changes.Select(change => change.Key).Concat(pseudoElementChanges);
+                    if (scopes.Any(scope => scope.Animations.NeedsRefresh(scope.Root, styleRoots, changedBranches)))
+                        foreach (var scope in scopes)
+                            scope.Animations.Attach(scope.Root);
                 }
 
                 foreach (var snapshot in styleSnapshots)
@@ -295,12 +309,12 @@ public static class CssStyleReconciler
             {
                 removed = Scopes.Where(scope => ReferenceEquals(FindTreeRoot(scope.Root), root)).ToArray();
                 Scopes.RemoveAll(scope => removed.Contains(scope));
-                DirtyElements.RemoveWhere(element => ReferenceEquals(FindTreeRoot(element), root));
+                RemovePending(element => ReferenceEquals(FindTreeRoot(element), root));
             }
             foreach (var scope in removed)
                 scope.Animations.Clear();
             lock (Gate)
-                DirtyElements.RemoveWhere(element => ReferenceEquals(FindTreeRoot(element), root));
+                RemovePending(element => ReferenceEquals(FindTreeRoot(element), root));
         }
     }
 
@@ -308,7 +322,13 @@ public static class CssStyleReconciler
     {
         ArgumentNullException.ThrowIfNull(subtree);
         lock (Gate)
-            DirtyElements.RemoveWhere(element => IsAncestorOrSelf(subtree, element));
+            RemovePending(element => IsAncestorOrSelf(subtree, element));
+    }
+
+    private static void RemovePending(Predicate<Element> matches)
+    {
+        foreach (var element in PendingStyles.Keys)
+            if (matches(element)) PendingStyles.Remove(element);
     }
 
     private static void UnregisterScope(CssEngine engine, Element root)
@@ -325,11 +345,11 @@ public static class CssStyleReconciler
                     removed = Scopes[index];
                     Scopes.RemoveAt(index);
                 }
-                DirtyElements.RemoveWhere(element => IsAncestorOrSelf(root, element));
+                RemovePending(element => IsAncestorOrSelf(root, element));
             }
             removed?.Animations.Clear();
             lock (Gate)
-                DirtyElements.RemoveWhere(element => IsAncestorOrSelf(root, element));
+                RemovePending(element => IsAncestorOrSelf(root, element));
         }
     }
 
@@ -354,7 +374,25 @@ public static class CssStyleReconciler
     {
         if (_applying > 0) return;
         lock (Gate)
-            DirtyElements.Add(element);
+            PendingStyles[element] = null;
+    }
+
+    private static void MarkChildListDirty(Element parent, Node child, bool added)
+    {
+        if (_applying > 0) return;
+        lock (Gate)
+        {
+            if (child is CssGeneratedPseudoElement)
+            {
+                PendingStyles[parent] = null;
+                return;
+            }
+            if (!PendingStyles.TryGetValue(parent, out var additions))
+                PendingStyles.Add(parent, additions = new(ReferenceEqualityComparer.Instance));
+            if (additions == null || child is not Element element) return;
+            if (added) additions.Add(element);
+            else additions.Remove(element);
+        }
     }
 
     private static void MarkInteractionStyleDirty(Element element, string pseudo)
@@ -366,7 +404,7 @@ public static class CssStyleReconciler
             {
                 if (!AreInSameStyleBranch(scope.Root, element) ||
                     !scope.Engine.HasInteractionStyleDependency(element, pseudo)) continue;
-                DirtyElements.Add(element);
+                PendingStyles[element] = null;
                 break;
             }
         }
@@ -391,7 +429,7 @@ public static class CssStyleReconciler
     private static bool AreInSameStyleBranch(Element scopeRoot, Element dirtyElement) =>
         IsAncestorOrSelf(scopeRoot, dirtyElement) || IsAncestorOrSelf(dirtyElement, scopeRoot);
 
-    private static bool IsAncestorOrSelf(Element ancestor, Element element)
+    internal static bool IsAncestorOrSelf(Element ancestor, Element element)
     {
         for (var current = element; current != null; current = current.Parent)
             if (ReferenceEquals(current, ancestor)) return true;
@@ -400,10 +438,15 @@ public static class CssStyleReconciler
 
     private static Element[] MinimizeRoots(IEnumerable<Element> elements)
     {
-        var roots = elements.Distinct().ToList();
-        roots.RemoveAll(candidate => roots.Any(other =>
-            !ReferenceEquals(candidate, other) && IsAncestorOrSelf(other, candidate)));
-        return roots.ToArray();
+        var roots = elements.Distinct().ToArray();
+        if (roots.Length < 2) return roots;
+        var candidates = roots.ToHashSet();
+        return roots.Where(element =>
+        {
+            for (var parent = element.Parent; parent != null; parent = parent.Parent)
+                if (candidates.Contains(parent)) return false;
+            return true;
+        }).ToArray();
     }
 
     private static StyleSnapshot CaptureStyleSnapshot(Element element)

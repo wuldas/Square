@@ -1926,6 +1926,30 @@ public class DocumentTests
     }
 
     [Fact]
+    public void IndexedChildrenFollowMixedNodeInsertsMovesRemovalsAndClear()
+    {
+        var parent = new View();
+        var first = new View();
+        var second = new View();
+        var text = new Square.UI.Text("between");
+        parent.Children.Add(first);
+        parent.ChildNodes.Add(text);
+        parent.Children.Add(second);
+        Assert.Same(second, parent.Children[1]);
+        parent.ChildNodes.Insert(0, new Square.UI.Text("prefix"));
+        Assert.Same(first, parent.Children[0]);
+        parent.Children.Move(1, 0);
+        Assert.Same(second, parent.Children[0]);
+        parent.ChildNodes.Remove(text);
+        parent.Children.RemoveAt(1);
+        Assert.Same(second, Assert.Single(parent.Children));
+        parent.ChildNodes.Clear();
+        Assert.Empty(parent.Children);
+        parent.Children.Add(first);
+        Assert.Same(first, parent.Children[0]);
+    }
+
+    [Fact]
     public void ChildrenEnumeratorDefersVersionCaptureButRejectsMutationDuringIteration()
     {
         var parent = new View();

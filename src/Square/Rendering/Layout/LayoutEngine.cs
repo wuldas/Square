@@ -129,8 +129,6 @@ public sealed partial class LayoutEngine
     // 默认 new LayoutEngine() 保持每次 BuildYogaTree 的临时 YogaSession/using 生命周期。
     private bool _retainFlexLayout;
     private readonly Dictionary<Element, FlexYogaCache> _flexCaches = new();
-    // 仅在保留缓存重建的 CreateYogaSubtree 递归期间非空，用于捕获每节点构建上下文。
-    private Dictionary<Element, (float ParentW, float ParentH, float Em, float Rem)>? _capturingBuildContext;
     // 滚动条 gutter 收敛快照：按引擎复用的候选字典，LIFO 深度对应 ArrangeCore 的嵌套递归，
     // 避免每次收敛 pass 分配新字典；仅在排列入口的最外层复位深度以自愈异常路径。
     private readonly List<Dictionary<Element, Size>> _gutterSnapshotPool = new();
@@ -488,7 +486,7 @@ public sealed partial class LayoutEngine
     private void BuildYogaSession(YogaSession session, Element root, float width, float height, FlexYogaCache? retained = null)
     {
         var rootFontSize = GetRootFontSize(root);
-        var yogaRoot = CreateYogaSubtree(root, session, width, height, rootFontSize, layoutParent: null);
+        var yogaRoot = CreateYogaSubtree(root, retained, width, height, rootFontSize, layoutParent: null);
         session.Root = yogaRoot;
         if (retained != null) retained.NaturalRootHeightStyle = YGNodeStyleGetHeight(yogaRoot);
 
@@ -505,18 +503,21 @@ public sealed partial class LayoutEngine
     }
 
     private YogaNode CreateYogaSubtree(
-        Element element, YogaSession session, float parentW, float parentH, float rem, Element? layoutParent)
+        Element element, FlexYogaCache? retained, float parentW, float parentH, float rem, Element? layoutParent)
     {
         if (element is ILayoutPreparingElement preparing)
             preparing.PrepareLayout(new Size(parentW, parentH));
 
         var node = YGNodeNewWithConfig(_yogaConfig);
         YGNodeSetContext(node, element);
-        session.Map[element] = node;
 
         var em = GetFontSize(element);
         // 保留缓存重建时记录每节点构建上下文，宽度原位更新需要以相同父尺寸重解析 px 声明。
-        _capturingBuildContext?.Add(element, (parentW, parentH, em, rem));
+        if (retained != null)
+        {
+            retained.Nodes.Add(element, node);
+            retained.BuildContext.Add(element, (parentW, parentH, em, rem));
+        }
         var display = element.Style.Get("display")?.Trim();
 
         if (string.Equals(display, "none", StringComparison.OrdinalIgnoreCase))
@@ -528,7 +529,7 @@ public sealed partial class LayoutEngine
         if (CanUseTemplateRootAsFlexItem(element, layoutParent, out var templateRoot))
         {
             YGNodeStyleSetDisplay(node, YGDisplay.Contents);
-            var rootNode = CreateYogaSubtree(templateRoot, session, parentW, parentH, rem, layoutParent);
+            var rootNode = CreateYogaSubtree(templateRoot, retained, parentW, parentH, rem, layoutParent);
             YGNodeInsertChild(node, rootNode, 0);
             return node;
         }
@@ -621,7 +622,7 @@ public sealed partial class LayoutEngine
                     }
                     if (ElementLayoutStore.TryGet(child, out var childLayout) && childLayout.IsFixedRoot)
                         childLayout.IsFixedRoot = false;
-                    var childNode = CreateYogaSubtree(child, session, refW, refH, rem, element);
+                    var childNode = CreateYogaSubtree(child, retained, refW, refH, rem, element);
                     if (element.IsScrollContainer())
                     {
                         var itemNode = YGNodeStyleGetDisplay(childNode) == YGDisplay.Contents
@@ -1051,7 +1052,7 @@ public sealed partial class LayoutEngine
     /// 与临时路径的每帧重建语义保持一致。
     /// </summary>
     private RetainedFlexAction ClassifyRetainedFlex(
-        FlexYogaCache cache, Element root, float constraintWidth, out List<Element>? widthChanges)
+        FlexYogaCache cache, Element root, float constraintWidth, out List<(Element Element, float Width)>? widthChanges)
     {
         widthChanges = null;
         if (cache.Session.Root == null || !cache.HasKnownMeasureContext)
@@ -1088,10 +1089,10 @@ public sealed partial class LayoutEngine
                 return RetainedFlexAction.Rebuild;
             if (element.PendingLayoutDirtyKind != LayoutDirtyKind.WidthPoints ||
                 !CanUpdateYogaWidthInPlace(element) ||
-                !IsPurePointSizeDeclaration(element.Style.Get("width")) ||
-                !cache.WidthPaddingAdjust.ContainsKey(element))
+                !TryGetPointWidth(element, out var width) ||
+                !cache.WidthPaddingAdjust.TryGetValue(element, out var paddingAdjust))
                 return RetainedFlexAction.Rebuild;
-            selfChanged.Add(element);
+            selfChanged.Add((element, width + paddingAdjust));
         }
 
         if (selfChanged.Count == 0)
@@ -1108,7 +1109,7 @@ public sealed partial class LayoutEngine
         // 无法解释的差异说明映射外后代变化，保守重建。
         var affected = cache.WidthAffectedNodes;
         affected.Clear();
-        foreach (var changed in selfChanged)
+        foreach (var (changed, _) in selfChanged)
             for (Element? current = changed; current != null; current = current.Parent ?? current.VisualParent)
                 if (!affected.Add(current)) break;
         foreach (var pair in cache.Stamps)
@@ -1126,30 +1127,16 @@ public sealed partial class LayoutEngine
     /// 宽度原位更新：同一网格全部变化叶子先写完，再由调用方统一执行一次 calculate。
     /// 内容盒 padding 修正使用构建期捕获的值（padding 变化本身会触发重建）。
     /// </summary>
-    private void ApplyRetainedFlexWidthUpdates(FlexYogaCache cache, List<Element> changes)
+    private static void ApplyRetainedFlexWidthUpdates(FlexYogaCache cache, List<(Element Element, float Width)> changes)
     {
-        foreach (var element in changes)
-        {
-            var node = cache.Session.Map[element];
-            cache.WidthPaddingAdjust.TryGetValue(element, out var adjust);
-            var declared = ParseLength(element.Style.Get("width"), float.NaN, float.NaN, 16f, 16f);
-            YGNodeStyleSetWidth(node, (float.IsNaN(declared) ? 0 : declared) + adjust);
-        }
+        foreach (var (element, width) in changes)
+            YGNodeStyleSetWidth(cache.Nodes[element], width);
     }
 
     private void RebuildRetainedFlex(FlexYogaCache cache, Element root, float width, float height, bool heightExact)
     {
         cache.ReplaceSession();
-        cache.BuildContext.Clear();
-        _capturingBuildContext = cache.BuildContext;
-        try
-        {
-            BuildYogaSession(cache.Session, root, width, height, cache);
-        }
-        finally
-        {
-            _capturingBuildContext = null;
-        }
+        BuildYogaSession(cache.Session, root, width, height, cache);
         cache.CalcWidth = width;
         cache.CalcHeight = height;
         cache.CalcHeightExact = heightExact;
@@ -1159,9 +1146,9 @@ public sealed partial class LayoutEngine
             cache.NaturalHeight = YGNodeLayoutGetHeight(cache.Session.Root);
             cache.NaturalWidth = width;
         }
-        cache.CanReuseNaturalAtExactHeight = CanReuseNaturalFlexHeight(cache.Session);
+        cache.CanReuseNaturalAtExactHeight = CanReuseNaturalFlexHeight(cache);
         cache.HasKnownMeasureContext = true;
-        foreach (var node in cache.Session.Map.Keys)
+        foreach (var node in cache.Nodes.Keys)
             if (node is ILayoutPreparingElement)
             {
                 cache.HasKnownMeasureContext = false;
@@ -1245,7 +1232,7 @@ public sealed partial class LayoutEngine
                 var context = pair.Value;
                 var adjust = 0f;
                 if (ParseBoxSizing(element.Style.Get("box-sizing")) == BoxSizing.ContentBox &&
-                    YGNodeStyleGetBoxSizing(cache.Session.Map[element]) != YGBoxSizing.ContentBox)
+                    YGNodeStyleGetBoxSizing(cache.Nodes[element]) != YGBoxSizing.ContentBox)
                 {
                     var padding = ResolvePadding(element, context.ParentW, context.ParentH, context.Em, context.Rem);
                     adjust = padding.Left + padding.Right;
@@ -1326,9 +1313,9 @@ public sealed partial class LayoutEngine
     private static readonly string[] HeightDependentProperties =
     ["height", "min-height", "max-height", "flex-basis", "top", "bottom", "padding", "padding-top", "padding-bottom", "margin", "margin-top", "margin-bottom", "gap", "row-gap"];
 
-    private static bool CanReuseNaturalFlexHeight(YogaSession session)
+    private static bool CanReuseNaturalFlexHeight(FlexYogaCache cache)
     {
-        foreach (var element in session.Map.Keys)
+        foreach (var element in cache.Nodes.Keys)
         {
             if (element is ILayoutPreparingElement || element.VisualSidecars.Count != 0) return false;
             if (element is HTMLElement host)
@@ -1360,13 +1347,14 @@ public sealed partial class LayoutEngine
         string? LetterSpacing, string? WordSpacing, string? WhiteSpace, string? Direction);
 
     /// <summary>宽度声明必须是无单位/px 纯点数才允许原位更新（与 WidthPoints 分类一致）。</summary>
-    private static bool IsPurePointSizeDeclaration(string? value)
+    private static bool TryGetPointWidth(Element element, out float width)
     {
-        if (string.IsNullOrWhiteSpace(value)) return false;
-        var text = value.Trim();
-        if (float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out _)) return true;
-        return text.EndsWith("px", StringComparison.OrdinalIgnoreCase) &&
-               float.TryParse(text[..^2], NumberStyles.Float, CultureInfo.InvariantCulture, out _);
+        if (element.Style.TryGetEffectiveAnimatedNumeric("width", out var animated) && animated.IsPlainPixelPoints)
+        {
+            width = animated.Value;
+            return true;
+        }
+        return StyleAccessor.TryGetFinitePixelPoints(element.Style.Get("width"), out width);
     }
 
     private enum RetainedFlexAction
@@ -1385,10 +1373,11 @@ public sealed partial class LayoutEngine
     private sealed class FlexYogaCache : IDisposable
     {
         public YogaSession Session { get; private set; } = new();
+        public readonly Dictionary<Element, YogaNode> Nodes = new();
         public readonly Dictionary<Element, FlexNodeStamp> Stamps = new();
         public readonly Dictionary<Element, (float ParentW, float ParentH, float Em, float Rem)> BuildContext = new();
         public readonly Dictionary<Element, float> WidthPaddingAdjust = new();
-        public readonly List<Element> WidthChanges = new();
+        public readonly List<(Element Element, float Width)> WidthChanges = new();
         public readonly HashSet<Element> WidthAffectedNodes = new();
         public float ViewportWidth = float.NaN;
         public float ViewportHeight = float.NaN;
@@ -1424,9 +1413,9 @@ public sealed partial class LayoutEngine
 
         private void FreeSession()
         {
-            foreach (var node in Session.Map.Values) YGNodeSetContext(node, null!);
+            foreach (var node in Nodes.Values) YGNodeSetContext(node, null!);
             Session.Dispose();
-            Session.Map.Clear();
+            Nodes.Clear();
             Session.Root = null!;
         }
 
@@ -2609,7 +2598,8 @@ public sealed partial class LayoutEngine
         Element marker = null!;
         var hasMarker = element is HTMLElement host && host.TryGetListMarker(out marker);
         var total = element.Children.Count + (hasMarker ? 1 : 0);
-        var array = ArrayPool<Element>.Shared.Rent(Math.Max(1, total));
+        if (total == 0) return (Array.Empty<Element>(), 0);
+        var array = ArrayPool<Element>.Shared.Rent(total);
         var count = 0;
         if (hasMarker) array[count++] = marker!;
         foreach (var child in element.Children)
@@ -2620,8 +2610,10 @@ public sealed partial class LayoutEngine
         return (array, count);
     }
 
-    private static void ReturnVisibleChildren(Element[] array) =>
-        ArrayPool<Element>.Shared.Return(array);
+    private static void ReturnVisibleChildren(Element[] array)
+    {
+        if (array.Length > 0) ArrayPool<Element>.Shared.Return(array, clearArray: true);
+    }
 
     private static List<Element> CollectVisibleChildrenList(Element element)
     {
@@ -2637,7 +2629,6 @@ public sealed partial class LayoutEngine
     private sealed class YogaSession : IDisposable
     {
         public YogaNode Root { get; set; } = null!;
-        public Dictionary<Element, YogaNode> Map { get; } = new();
         public void Dispose()
         {
             if (Root != null)

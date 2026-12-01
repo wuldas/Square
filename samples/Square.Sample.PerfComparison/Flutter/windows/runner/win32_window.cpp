@@ -137,7 +137,7 @@ bool Win32Window::Create(const std::wstring& title,
   // |size| is the desired CLIENT area in logical (DIP) pixels. Convert it to
   // physical pixels and inflate it by the non-client frame so the hosted
   // Flutter view measures exactly |size| logical pixels (the benchmark
-  // contract requires a 900x1240 logical client).
+  // contract requires a 1440x1240 logical client).
   DWORD const style = WS_OVERLAPPEDWINDOW;
   RECT frame = {0, 0, Scale(size.width, scale_factor),
                 Scale(size.height, scale_factor)};

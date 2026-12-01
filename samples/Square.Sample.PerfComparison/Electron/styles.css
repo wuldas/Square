@@ -43,6 +43,8 @@ body { font-family: Arial, sans-serif; color: #1e293b; background: #f3f6fb; }
   animation: perf-wobble 6s linear infinite;
 }
 
+.perf-mutation { width: 4px; margin-right: 0; background-color: #10b981; }
+
 @keyframes perf-shift {
   from { transform: translateX(0px); }
   50%  { transform: translateX(36px); }

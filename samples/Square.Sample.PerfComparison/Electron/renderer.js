@@ -2,7 +2,7 @@
 
 (function buildBoxes() {
   var BOXES_PER_GROUP = 240;
-  var grids = document.querySelectorAll('.perf-grid');
+  var grids = document.querySelectorAll('.perf-grid[data-kind]');
   if (grids.length !== 3) { throw new Error('expected 3 .perf-grid containers, found ' + grids.length); }
   grids.forEach(function (grid) {
     var kind = grid.getAttribute('data-kind');
@@ -64,6 +64,14 @@ window.runBenchmark = function runBenchmark(warmupSeconds, seconds, onMeasureSta
         document.visibilityState + '); frames are not presented while hidden'));
       return;
     }
+    var mutationGrid = document.getElementById('mutation-grid');
+    mutationGrid.replaceChildren();
+    var elementsAdded = 0;
+    var elementsRemoved = 0;
+    var mutationStartCount = 0;
+    var widthAnimation = document.querySelector('.perf-wobble').getAnimations()
+      .find(animation => animation.animationName === 'perf-wobble');
+    if (!widthAnimation) throw new Error('Width animation is missing');
     var boxes = document.querySelectorAll('.box');
     if (boxes.length !== 720) {
       reject(new Error('runBenchmark: expected 720 boxes, found ' + boxes.length));
@@ -98,11 +106,27 @@ window.runBenchmark = function runBenchmark(warmupSeconds, seconds, onMeasureSta
     }
     document.addEventListener('visibilitychange', onVisibilityChange);
 
+    function updateMutationGrid() {
+      if (widthAnimation.effect.getComputedTiming().progress < 0.5) {
+        var box = document.createElement('div');
+        box.className = 'box perf-mutation';
+        mutationGrid.appendChild(box);
+        elementsAdded++;
+      } else if (mutationGrid.lastElementChild) {
+        mutationGrid.lastElementChild.remove();
+        elementsRemoved++;
+      }
+    }
+
     function tick(now) {
       if (finished) { return; }
       if (phaseStart === null) { phaseStart = now; }
       if (phase === 'warmup') {
+        updateMutationGrid();
         if (now - phaseStart >= warmupMs) {
+          mutationStartCount = mutationGrid.childElementCount;
+          elementsAdded = 0;
+          elementsRemoved = 0;
           phase = 'measure';
           phaseStart = now;
           startedAtEpochMs = Date.now();
@@ -113,10 +137,12 @@ window.runBenchmark = function runBenchmark(warmupSeconds, seconds, onMeasureSta
         if (elapsedMs >= durationMs) {
           finished = true;
           document.removeEventListener('visibilitychange', onVisibilityChange);
-          resolve({ seconds: elapsedMs / 1000, frames: frames, startedAtEpochMs: startedAtEpochMs });
+          resolve({ seconds: elapsedMs / 1000, frames, startedAtEpochMs, elementsAdded, elementsRemoved,
+            mutationStartCount, mutationEndCount: mutationGrid.childElementCount });
           return;
         }
         frames += 1;
+        updateMutationGrid();
       }
       window.requestAnimationFrame(tick);
     }
@@ -133,7 +159,9 @@ window.runBenchmark = function runBenchmark(warmupSeconds, seconds, onMeasureSta
     window.runBenchmark(command.warmupSeconds, command.seconds, function (startedAtEpochMs) {
       report({ state: 'measure', t: startedAtEpochMs });
     }).then(function (result) {
-      report({ state: 'done', s: result.seconds, f: result.frames, t: result.startedAtEpochMs });
+      report({ state: 'done', s: result.seconds, f: result.frames, t: result.startedAtEpochMs,
+        elementsAdded: result.elementsAdded, elementsRemoved: result.elementsRemoved,
+        mutationStartCount: result.mutationStartCount, mutationEndCount: result.mutationEndCount });
     }, function (error) {
       report({ state: 'error', e: String((error && error.message) || error) });
     });

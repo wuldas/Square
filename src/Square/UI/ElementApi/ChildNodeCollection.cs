@@ -9,6 +9,7 @@ public sealed class ChildNodeCollection : IList<Node>
 {
     private readonly Element _owner;
     private readonly List<Node> _list = [];
+    private int[]? _elementIndices;
 
     internal ChildNodeCollection(Element owner) { _owner = owner; }
 
@@ -21,6 +22,24 @@ public sealed class ChildNodeCollection : IList<Node>
 
     /// <summary>子节点数量。</summary>
     public int Count => _list.Count;
+
+    internal int ElementCount { get; private set; }
+
+    // Text and element nodes share one list. Only mixed lists need a separate index.
+    internal int GetElementNodeIndex(int index)
+    {
+        if ((uint)index >= (uint)ElementCount) throw new ArgumentOutOfRangeException(nameof(index));
+        if (ElementCount == Count) return index;
+        if (_elementIndices == null)
+        {
+            var indices = new int[ElementCount];
+            var next = 0;
+            for (var i = 0; i < _list.Count; i++)
+                if (_list[i] is Element) indices[next++] = i;
+            _elementIndices = indices;
+        }
+        return _elementIndices[index];
+    }
 
     /// <summary>是否只读。</summary>
     public bool IsReadOnly => false;
@@ -61,6 +80,8 @@ public sealed class ChildNodeCollection : IList<Node>
         var item = _list[oldIndex];
         _list.RemoveAt(oldIndex);
         _list.Insert(newIndex, item);
+        _elementIndices = null;
+        if (item is Element) _owner.Style.InvalidateSelectorSiblings();
         InvalidateStructure();
     }
 
@@ -78,14 +99,22 @@ public sealed class ChildNodeCollection : IList<Node>
     {
         var item = _list[index];
         DetachIfNeeded(item);
+        if ((uint)index >= (uint)_list.Count || !ReferenceEquals(_list[index], item))
+        {
+            index = _list.IndexOf(item);
+            if (index < 0) return;
+        }
         _list.RemoveAt(index);
+        _elementIndices = null;
         item.ParentNode = null;
         if (item is Element element)
         {
+            ElementCount--;
+            _owner.Style.InvalidateSelectorSiblings();
             element.Style.ClearComputedStylesRecursive();
             _owner.OnChildRemoved(element);
         }
-        InvalidateStructure();
+        InvalidateStructure(item);
     }
 
     /// <summary>清空所有子节点。</summary>
@@ -102,6 +131,9 @@ public sealed class ChildNodeCollection : IList<Node>
             }
         }
         _list.Clear();
+        _elementIndices = null;
+        ElementCount = 0;
+        _owner.Style.InvalidateSelectorSiblings();
         InvalidateStructure();
     }
 
@@ -132,8 +164,14 @@ public sealed class ChildNodeCollection : IList<Node>
 
     private void Attach(Node item)
     {
+        _elementIndices = null;
         item.ParentNode = _owner;
-        if (item is Element attachedElement) attachedElement.Style.ClearComputedStylesRecursive();
+        if (item is Element attachedElement)
+        {
+            ElementCount++;
+            _owner.Style.InvalidateSelectorSiblings();
+            attachedElement.Style.ClearComputedStylesRecursive();
+        }
         item.OwnerDocument = _owner.OwnerDocument;
         if (_owner.OwnerDocument != null)
             _owner.OwnerDocument.AssignOwnerDocument(item);
@@ -142,14 +180,15 @@ public sealed class ChildNodeCollection : IList<Node>
             _owner.OnChildAdded(element);
             AttachIfNeeded(element);
         }
-        InvalidateStructure();
+        InvalidateStructure(item, added: true);
     }
 
-    private void InvalidateStructure()
+    private void InvalidateStructure(Node? child = null, bool added = false)
     {
         _owner.InvalidateStructureRevision();
         _owner.InvalidateHitTestOrder();
-        _owner.Invalidate(ElementInvalidation.Style | ElementInvalidation.Layout);
+        if (child == null) _owner.Invalidate(ElementInvalidation.Style | ElementInvalidation.Layout);
+        else _owner.InvalidateChildList(child, added);
         _owner.AppWindow?.NotifyInspectionChanged(
             Square.Hosting.ElementInspectionChangeKind.Structure |
             Square.Hosting.ElementInspectionChangeKind.Styles);

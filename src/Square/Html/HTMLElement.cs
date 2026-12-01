@@ -75,6 +75,7 @@ public abstract partial class HTMLElement : Square.UI.Element, IFocusableElement
     {
         get
         {
+            if (ChildNodes.Count == Children.Count) return false;
             foreach (var node in ChildNodes)
                 if (node is Square.UI.Text { Data.Length: > 0 }) return true;
             return false;
@@ -438,7 +439,7 @@ public abstract partial class HTMLElement : Square.UI.Element, IFocusableElement
     /// </summary>
     private void PaintDirectText(IRenderContext ctx)
     {
-        if (!AcceptsDirectTextContent || _localName == "details" && !HasAttribute("open")) return;
+        if (!HasDirectTextContent || !AcceptsDirectTextContent || _localName == "details" && !HasAttribute("open")) return;
         var font = ControlDrawing.ResolveFont(this, HtmlTextDefaultFontSize);
         var wrapping = new TextWrappingOptions(
             TextWhiteSpaceMode.Nowrap,

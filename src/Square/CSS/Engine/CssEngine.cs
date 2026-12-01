@@ -152,6 +152,23 @@ public sealed class CssEngine
         return false;
     }
 
+    internal bool UsesChildListSelectors()
+    {
+        // Public selector lists are mutable. Inspect them once per child-list flush, not per child.
+        foreach (var (rule, _) in _rules)
+            foreach (var step in rule.Selector.Steps)
+            {
+                if (step.Combinator is Combinator.Adjacent or Combinator.GeneralSibling) return true;
+                foreach (var part in step.Selector.Parts)
+                    if (part.Kind == SimpleSelectorKind.PseudoClass && (part.Name.Contains('(') ||
+                        part.Name.Equals("empty", StringComparison.OrdinalIgnoreCase) ||
+                        part.Name.Equals("first-child", StringComparison.OrdinalIgnoreCase) ||
+                        part.Name.Equals("last-child", StringComparison.OrdinalIgnoreCase) ||
+                        part.Name.Equals("only-child", StringComparison.OrdinalIgnoreCase))) return true;
+            }
+        return false;
+    }
+
     private static CssFontFaceDescriptor? ParseFontFaceDescriptor(IReadOnlyList<Declaration> declarations)
     {
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -619,7 +636,12 @@ public sealed class CssEngine
     /// <summary>根据元素的动画属性创建动画时间线。</summary>
     /// <param name="Element">目标元素。</param>
     /// <returns>动画时间线；无有效动画返回 null。</returns>
-    public CssAnimationTimeline? CreateAnimationTimeline(Element Element)
+    public CssAnimationTimeline? CreateAnimationTimeline(Element Element) => CreateAnimationTimeline(Element, null);
+
+    internal bool HasKeyFrames => _keyFrames.Count != 0;
+
+    internal CssAnimationTimeline? CreateAnimationTimeline(Element Element,
+        Dictionary<KeyFramesRule, CssAnimationTimeline.KeyFrameTracks>? tracksByRule)
     {
         var name = Element.Style.Get("animation-name");
         if (string.IsNullOrWhiteSpace(name) || !_keyFrames.TryGetValue(name, out var keyFrames)) return null;
@@ -628,7 +650,13 @@ public sealed class CssEngine
         var iterationCount = ParseIterationCount(Element.Style.Get("animation-iteration-count"));
         var direction = Element.Style.Get("animation-direction") ?? "normal";
         var easing = ResolveEasing(Element.Style.Get("animation-timing-function"));
-        return new CssAnimationTimeline(Element, keyFrames, duration, easing, delay, iterationCount, direction);
+        CssAnimationTimeline.KeyFrameTracks? tracks = null;
+        if (tracksByRule != null && !tracksByRule.TryGetValue(keyFrames, out tracks))
+        {
+            tracks = new CssAnimationTimeline.KeyFrameTracks(keyFrames);
+            tracksByRule.Add(keyFrames, tracks);
+        }
+        return new CssAnimationTimeline(Element, keyFrames, duration, easing, delay, iterationCount, direction, tracks);
     }
 
     private static float ParseIterationCount(string? value)
@@ -724,7 +752,7 @@ public sealed class CssEngine
             {
                 var parent = current.Parent;
                 if (parent == null) return false;
-                var siblings = SelectorChildren(parent);
+                var siblings = parent.Style.SelectorSiblings;
                 var currentIndex = siblings.IndexOf(current);
                 var matchedSibling = false;
                 for (var siblingIndex = currentIndex - 1; siblingIndex >= 0; siblingIndex--)
@@ -764,7 +792,7 @@ public sealed class CssEngine
     {
         var parent = Element.Parent;
         if (parent == null) return null;
-        var siblings = SelectorChildren(parent);
+        var siblings = parent.Style.SelectorSiblings;
         var index = siblings.IndexOf(Element);
         return index > 0 ? siblings[index - 1] : null;
     }
@@ -899,7 +927,7 @@ public sealed class CssEngine
         {
             var argument = lower[10..^1].Trim();
             if (Element.Parent == null) return false;
-            var index = SelectorChildren(Element.Parent).IndexOf(Element) + 1;
+            var index = Element.Parent.Style.SelectorSiblings.IndexOf(Element) + 1;
             return MatchesNthChild(argument, index);
         }
 
@@ -917,9 +945,9 @@ public sealed class CssEngine
             "indeterminate" => Element.HasState(ElementState.Indeterminate),
             "open" => Element.HasState(ElementState.Open),
             "empty" => Element.ChildNodes.All(node => node is CssGeneratedPseudoElement),
-            "first-child" => Element.Parent != null && SelectorChildren(Element.Parent).FirstOrDefault() == Element,
-            "last-child" => Element.Parent != null && SelectorChildren(Element.Parent).LastOrDefault() == Element,
-            "only-child" => Element.Parent != null && SelectorChildren(Element.Parent).Count == 1,
+            "first-child" => Element.Parent?.Style.SelectorSiblings is { Count: > 0 } first && first[0] == Element,
+            "last-child" => Element.Parent?.Style.SelectorSiblings is { Count: > 0 } last && last[^1] == Element,
+            "only-child" => Element.Parent?.Style.SelectorSiblings.Count == 1,
             "root" => Element.Parent == null,
             "selection" => true,
             _ => false
@@ -1040,9 +1068,6 @@ public sealed class CssEngine
             .Select(part => part.Name.ToLowerInvariant())
             .FirstOrDefault() ?? "";
     }
-
-    private static List<Element> SelectorChildren(Element parent) =>
-        parent.Children.Where(child => child is not CssGeneratedPseudoElement).ToList();
 
     private static CssGeneratedPseudoElement EnsurePseudoElement(Element owner, string name)
     {

@@ -38,6 +38,7 @@ public class EventTarget
 {
     private readonly object _listenerSync = new();
     private readonly List<ListenerEntry> _listeners = [];
+    private ListenerEntry[]? _listenerSnapshot;
     private readonly List<AdapterEntry> _adapters = [];
 
     /// <summary>当前已注册的事件类型快照，按首次注册顺序去重。</summary>
@@ -329,7 +330,7 @@ public class EventTarget
         e.EventPhase = phase;
 
         ListenerEntry[] snapshot;
-        lock (_listenerSync) snapshot = _listeners.ToArray();
+        lock (_listenerSync) snapshot = _listenerSnapshot ??= _listeners.ToArray();
         foreach (var entry in snapshot)
         {
             if (e.ImmediatePropagationStopped) break;
@@ -340,11 +341,12 @@ public class EventTarget
             CancellationTokenRegistration? onceRegistration = null;
             lock (_listenerSync)
             {
-                invoke = !entry.Removed && _listeners.Contains(entry);
+                invoke = !entry.Removed;
                 if (invoke && entry.Once)
                 {
                     entry.Removed = true;
                     _listeners.Remove(entry);
+                    _listenerSnapshot = null;
                     RemoveAdapterEntries(entry.Type, entry.Listener, entry.Capture);
                     onceRegistration = entry.Registration;
                 }
@@ -392,6 +394,7 @@ public class EventTarget
 
             var entry = new ListenerEntry(type, listener, options.Capture, options.Once, options.Passive, null);
             _listeners.Add(entry);
+            _listenerSnapshot = null;
             if (!options.Signal.CanBeCanceled) return entry;
 
             var registration = options.Signal.Register(() => RemoveListenerEntry(entry));
@@ -443,6 +446,7 @@ public class EventTarget
             if (index < 0) return;
             registration = _listeners[index].Registration;
             _listeners.RemoveAt(index);
+            _listenerSnapshot = null;
             RemoveAdapterEntries(entry.Type, entry.Listener, entry.Capture);
         }
         registration?.Dispose();

@@ -82,13 +82,16 @@ public sealed class DisplayNode
     /// </summary>
     public void Render(IRenderContext ctx, Rect? dirtyClip) => Render(ctx, dirtyClip, null);
 
-    internal void Render(IRenderContext ctx, Rect? dirtyClip, IReadOnlySet<DisplayNode>? excludedRoots) =>
+    internal void Render(IRenderContext ctx, Rect? dirtyClip, IReadOnlySet<DisplayNode>? excludedRoots)
+    {
+        EnsurePrepared(-1, Matrix3x2.Identity, excludedRoots);
         RenderPrepared(ctx, dirtyClip, excludedRoots, Matrix3x2.Identity, stamp: -1);
+    }
 
     /// <summary>按需准备本节点及子树的屏幕空间状态（独立于 DisplayTree 帧流程的懒路径）。</summary>
     internal void EnsurePrepared(long stamp, in Matrix3x2 parentMatrix, IReadOnlySet<DisplayNode>? excludedRoots)
     {
-        if (PreparedStamp == stamp && PreparedMatrix == parentMatrix) return;
+        if (stamp != -1 && PreparedStamp == stamp && PreparedMatrix == parentMatrix) return;
         if (Element?.IsCssDisplayed() == false)
         {
             ResetPreparedState(parentMatrix);
@@ -96,7 +99,8 @@ public sealed class DisplayNode
             return;
         }
         if (Element != null) Bounds = Element.Geometry;
-        if (IsDirty) RebuildCommands();
+        if (IsDirty || Element?.NeedsPaint == true) RebuildCommands();
+        if (Element?.NeedsCompositeUpdate == true) MarkCompositeStyleDirty();
         UpdateCompositeState();
         RefreshScrollState();
         var childMatrix = ComputeChildMatrix(parentMatrix);
@@ -402,7 +406,6 @@ public sealed class DisplayNode
         var afterChildrenBounds = DrawCommandBounds.Calculate(_afterChildrenCommands, Bounds, fallbackWhenEmpty: false);
         VisualBounds = Union(Union(beforeBounds, contentBounds), Union(afterContentBounds, afterChildrenBounds));
         if (VisualBounds.IsEmpty) VisualBounds = Bounds;
-        RefreshScrollState();
         SortChildrenByZIndex();
         // Clear before Paint so a frame callback can invalidate/request the next frame
         // without that new dirty state being erased after command collection.
@@ -428,11 +431,6 @@ public sealed class DisplayNode
     /// <summary>子树准备完成后由 DisplayTree 调用：孩子已准备，本轮聚合包围盒并缓存屏幕空间状态。</summary>
     internal void FinishPrepare(in Matrix3x2 parentMatrix, IReadOnlySet<DisplayNode>? excludedRoots)
     {
-        if (Element?.IsCssDisplayed() == false)
-        {
-            ResetPreparedState(parentMatrix);
-            return;
-        }
         if (Element != null) Bounds = Element.Geometry;
 
         var own = VisualBounds.IsEmpty ? Bounds : VisualBounds;
@@ -475,7 +473,7 @@ public sealed class DisplayNode
         }
     }
 
-    private void ResetPreparedState(in Matrix3x2 parentMatrix)
+    internal void ResetPreparedState(in Matrix3x2 parentMatrix)
     {
         _innerLocalBounds = Rect.Empty;
         ScreenTransform = parentMatrix;
@@ -492,9 +490,20 @@ public sealed class DisplayNode
 
     private void SortChildrenByZIndex()
     {
-        if (Children.Count < 2) return;
-        Children.Sort(static (left, right) =>
-            (left.Element?.ZIndex ?? 0).CompareTo(right.Element?.ZIndex ?? 0));
+        var previousZ = int.MinValue;
+        foreach (var child in Children)
+        {
+            var z = child.Element?.ZIndex ?? 0;
+            if (z < previousZ)
+            {
+                // Equal stacking levels paint in the order supplied by the document.
+                var ordered = Children.OrderBy(static node => node.Element?.ZIndex ?? 0).ToArray();
+                Children.Clear();
+                Children.AddRange(ordered);
+                return;
+            }
+            previousZ = z;
+        }
     }
 
     internal static Rect GetPopupVisualBounds(Element? element)

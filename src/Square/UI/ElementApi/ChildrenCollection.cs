@@ -12,33 +12,12 @@ public sealed class ChildrenCollection : IList<Element>
     /// <summary>获取或设置指定索引处的子元素（设置不支持，抛出异常）。</summary>
     public Element this[int index]
     {
-        get
-        {
-            var currentElementIndex = 0;
-            for (var i = 0; i < _nodes.Count; i++)
-            {
-                if (_nodes[i] is not Element element) continue;
-                if (currentElementIndex == index) return element;
-                currentElementIndex++;
-            }
-            throw new ArgumentOutOfRangeException(nameof(index));
-        }
+        get => (Element)_nodes[_nodes.GetElementNodeIndex(index)];
         set => throw new NotSupportedException("Use Insert/RemoveAt to manage children");
     }
 
     /// <summary>子元素数量。</summary>
-    public int Count
-    {
-        get
-        {
-            var count = 0;
-            for (var i = 0; i < _nodes.Count; i++)
-            {
-                if (_nodes[i] is Element) count++;
-            }
-            return count;
-        }
-    }
+    public int Count => _nodes.ElementCount;
 
     /// <summary>是否只读。</summary>
     public bool IsReadOnly => false;
@@ -63,14 +42,14 @@ public sealed class ChildrenCollection : IList<Element>
     {
         if (oldIndex < 0 || oldIndex >= Count) throw new ArgumentOutOfRangeException(nameof(oldIndex));
         if (newIndex < 0 || newIndex >= Count) throw new ArgumentOutOfRangeException(nameof(newIndex));
-        _nodes.Move(ToNodeIndex(oldIndex), ToNodeIndex(newIndex));
+        _nodes.Move(_nodes.GetElementNodeIndex(oldIndex), _nodes.GetElementNodeIndex(newIndex));
     }
 
     /// <summary>移除指定子元素。</summary>
     public bool Remove(Element item) => _nodes.Remove(item);
 
     /// <summary>移除指定索引处的子元素。</summary>
-    public void RemoveAt(int index) => _nodes.RemoveAt(ToNodeIndex(index));
+    public void RemoveAt(int index) => _nodes.RemoveAt(_nodes.GetElementNodeIndex(index));
 
     /// <summary>清空所有子元素（保留 Text 等非元素节点）。</summary>
     public void Clear()
@@ -112,24 +91,11 @@ public sealed class ChildrenCollection : IList<Element>
     /// <inheritdoc />
     System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
 
-    private int ToNodeIndex(int elementIndex)
-    {
-        if (elementIndex < 0) throw new ArgumentOutOfRangeException(nameof(elementIndex));
-        var currentElementIndex = 0;
-        for (var i = 0; i < _nodes.Count; i++)
-        {
-            if (_nodes[i] is not Element) continue;
-            if (currentElementIndex == elementIndex) return i;
-            currentElementIndex++;
-        }
-        throw new ArgumentOutOfRangeException(nameof(elementIndex));
-    }
-
     private int ToNodeInsertIndex(int elementIndex)
     {
         if (elementIndex < 0) throw new ArgumentOutOfRangeException(nameof(elementIndex));
         if (elementIndex == Count) return _nodes.Count;
-        return ToNodeIndex(elementIndex);
+        return _nodes.GetElementNodeIndex(elementIndex);
     }
 
     /// <summary>

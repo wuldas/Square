@@ -19,7 +19,7 @@
   Layout: .perf-grid { display:flex; flex-wrap:wrap } with children 30px x 30px,
   margin 0 5px 4px 0. The width group re-packs its wrapped lines every frame (the
   intended layout stress, matching Square's flex-wrap rows); all 720 boxes are visible
-  in the 900x1240 client at outer origin 100,100 without scrolling.
+  in the 1440x1240 client alongside the element insertion/removal group.
   The measurement is driven by main.js over the sandboxed perfBench bridge:
   ready (client geometry) -> measure (warmup over, 1 Hz CPU/memory sampling starts)
   -> done (rAF frames/seconds). See renderer.js for the rAF counting rules.
@@ -30,7 +30,7 @@
 <article class="perf-page">
   <header class="perf-header">
     <h1>CSS 动画性能对比</h1>
-    <p>240 方块 × 3 组 · 6 秒循环 · 目标 60 FPS</p>
+    <p>240 方块 × 3 组动画 · 逐帧增删 · 目标 60 FPS</p>
   </header>
   <section class="perf-section" id="group-1" aria-labelledby="group-1-heading">
     <h2 id="group-1-heading">transform：不触发布局（推荐）</h2>
@@ -43,6 +43,10 @@
   <section class="perf-section" id="group-3" aria-labelledby="group-3-heading">
     <h2 id="group-3-heading">width：每帧触发布局（最贵）</h2>
     <div class="perf-grid" data-kind="width" aria-hidden="true"></div>
+  </section>
+  <section class="perf-section" aria-labelledby="mutation-heading">
+    <h2 id="mutation-heading">元素增删（每帧一个，宽 4 px）</h2>
+    <div id="mutation-grid" class="perf-grid" aria-hidden="true"></div>
   </section>
 </article>
 <script src="renderer.js"></script>

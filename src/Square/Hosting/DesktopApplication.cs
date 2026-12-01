@@ -1500,8 +1500,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
     }
 
     private Element? HitTest(Point point) =>
-        _displayTree.HitTestScrollbar(point) ?? _displayTree.HitTestPopups(point) ??
-        _displayTree.HitTestFixed(point) ?? _displayTree.HitTestRoot(point);
+        _displayTree.HitTest(point, includeOwnedChrome: false, out _);
 
     private void UpdateScrollbarHover(Point point)
     {

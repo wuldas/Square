@@ -162,6 +162,89 @@ public class CssAnimationOverlayTests
     }
 
     [Fact]
+    public void EditingSiblingsOfRunningAnimationsDoesNotRestartAFinishedOne()
+    {
+        var engine = new CssEngine();
+        engine.LoadStyleSheet(new CssParser(new CssTokenizer("""
+            @keyframes grow { from { width: 0px; } to { width: 20px; } }
+            .animated { width: 5px; animation: grow 1s linear; }
+            .running { animation: grow 2s linear infinite; }
+            """).Tokenize()).Parse());
+        var root = new Square.Controls.View();
+        var running = new Square.Controls.View();
+        running.ClassList.Add("running");
+        var item = new Square.Controls.View();
+        item.ClassList.Add("animated");
+        root.Children.Add(item);
+        root.Children.Add(running);
+        using var scope = CssStyleReconciler.ApplyOwnedScope(engine, root);
+        CssStyleReconciler.Flush(root);
+        Assert.True(CssStyleReconciler.TickAnimations(root, 1f));
+        var sibling = new Square.Controls.View();
+        root.Children.Add(sibling);
+        CssStyleReconciler.Flush(root);
+        Assert.True(CssStyleReconciler.TickAnimations(root, 0.25f));
+        Assert.Equal("12.5", running.Style.Get("width"));
+        Assert.Equal("5px", item.Style.Get("width"));
+        root.Children.Remove(sibling);
+        CssStyleReconciler.Flush(root);
+        Assert.True(CssStyleReconciler.TickAnimations(root, 0.25f));
+        Assert.Equal("15", running.Style.Get("width"));
+        Assert.Equal("5px", item.Style.Get("width"));
+    }
+
+    [Fact]
+    public void InsertedNestedAnimationsStartAndDetachedTargetsLoseTheirOverlays()
+    {
+        var engine = new CssEngine();
+        engine.LoadStyleSheet(new CssParser(new CssTokenizer("""
+            @keyframes grow { from { width: 0px; } to { width: 20px; } }
+            Text { width: 5px; animation: grow 1s linear infinite; }
+            """).Tokenize()).Parse());
+        var root = new Square.Controls.View();
+        using var scope = CssStyleReconciler.ApplyOwnedScope(engine, root);
+        var group = new Square.Controls.View();
+        var item = new Square.Controls.Text();
+        group.Children.Add(item);
+        root.Children.Add(group);
+        CssStyleReconciler.Flush(root);
+        Assert.True(CssStyleReconciler.TickAnimations(root, 0.5f));
+        Assert.Equal("10", item.Style.Get("width"));
+        root.Children.Remove(group);
+        CssStyleReconciler.Flush(root);
+        Assert.False(CssStyleReconciler.TickAnimations(root, 0.25f));
+        Assert.Equal("5px", item.Style.Get("width"));
+    }
+
+    [Fact]
+    public void SharedKeyFramesKeepIndependentTimingAndReflectEditsOnReattach()
+    {
+        var engine = new CssEngine();
+        engine.LoadStyleSheet(new CssParser(new CssTokenizer("""
+            @keyframes grow { from { width: 0px; } to { width: 20px; } }
+            Text { animation: grow 1s linear infinite; }
+            """).Tokenize()).Parse());
+        var root = new Square.Controls.View();
+        var fast = new Square.Controls.Text();
+        var slow = new Square.Controls.Text();
+        slow.Style.Set("animation-duration", "2s");
+        root.Children.Add(fast);
+        root.Children.Add(slow);
+        engine.ApplyStyles(fast);
+        engine.ApplyStyles(slow);
+        var manager = new CssAnimationManager(engine);
+        manager.Attach(root);
+        manager.Tick(0.5f);
+        Assert.Equal("10", fast.Style.Get("width"));
+        Assert.Equal("5", slow.Style.Get("width"));
+
+        engine.GetKeyFrames("grow")!.Stops[^1].Declarations[0] = new Declaration("width", "40px");
+        manager.Attach(root);
+        Assert.Equal("20", fast.Style.Get("width"));
+        Assert.Equal("10", slow.Style.Get("width"));
+    }
+
+    [Fact]
     public void ManagerCancelsAlreadyCompletedTimelineBeforeRetiringIt()
     {
         var engine = new CssEngine();

@@ -10,7 +10,7 @@ public sealed class CssAnimationTimeline
 {
     private readonly Element _visual;
     private readonly KeyFramesRule _keyFrames;
-    private readonly List<AnimationTrack> _tracks;
+    private readonly KeyFrameTracks _tracks;
     private readonly float _duration;
     private readonly float _delay;
     private readonly float _iterationCount;
@@ -28,7 +28,7 @@ public sealed class CssAnimationTimeline
     /// <param name="delay">延迟时间（秒）。</param>
     /// <param name="iterationCount">迭代次数。</param>
     /// <param name="direction">动画方向。</param>
-    internal CssAnimationTimeline(Element Element, KeyFramesRule keyFrames, float duration, Func<float, float> easing, float delay = 0, float iterationCount = 1, string direction = "normal")
+    internal CssAnimationTimeline(Element Element, KeyFramesRule keyFrames, float duration, Func<float, float> easing, float delay = 0, float iterationCount = 1, string direction = "normal", KeyFrameTracks? tracks = null)
     {
         _visual = Element;
         _keyFrames = keyFrames;
@@ -37,7 +37,7 @@ public sealed class CssAnimationTimeline
         _iterationCount = Math.Max(0, iterationCount);
         _direction = ParseDirection(direction);
         _easing = easing;
-        _tracks = BuildTracks(keyFrames);
+        _tracks = tracks ?? new KeyFrameTracks(keyFrames);
     }
 
     /// <summary>获取动画是否已完成。</summary>
@@ -127,23 +127,30 @@ public sealed class CssAnimationTimeline
         return reverse ? 1f - local : local;
     }
 
-    private void Apply(float progress)
-    {
-        foreach (var track in _tracks)
-        {
-            var value = track.ValueAt(progress);
-            // 纯数字/px/单函数轨道写入数值 overlay；比较/输出沿用 FormatNumber("0.###") 量化语义。
-            _visual.Style.SetAnimatedNumeric(track.Property,
-                new AnimatedNumericValue(value, track.Format.Prefix, track.Format.Suffix));
-        }
-    }
+    private void Apply(float progress) => _tracks.Apply(_visual.Style, progress);
 
     private void ClearAnimatedValues()
     {
         if (_cleared) return;
         _cleared = true;
-        foreach (var track in _tracks)
-            _visual.Style.RemoveAnimated(track.Property);
+        _tracks.Clear(_visual.Style);
+    }
+
+    // Interpolation data is shared. Elapsed time, cancellation and style overlays belong to each target.
+    internal sealed class KeyFrameTracks(KeyFramesRule rule)
+    {
+        private readonly List<AnimationTrack> _tracks = BuildTracks(rule);
+
+        internal void Apply(StyleAccessor style, float progress)
+        {
+            foreach (var track in _tracks)
+                track.Apply(style, progress);
+        }
+
+        internal void Clear(StyleAccessor style)
+        {
+            foreach (var track in _tracks) style.RemoveAnimated(track.Property);
+        }
     }
 
     private static List<AnimationTrack> BuildTracks(KeyFramesRule keyFrames)
@@ -168,7 +175,7 @@ public sealed class CssAnimationTimeline
         }
         return values
             .Where(pair => pair.Value.Count >= 2)
-            .Select(pair => new AnimationTrack(pair.Key, formats[pair.Key], pair.Value.OrderBy(stop => stop.Progress).ToArray()))
+            .Select(pair => new AnimationTrack(StyleAccessor.NormalizePropertyName(pair.Key), formats[pair.Key], pair.Value.OrderBy(stop => stop.Progress).ToArray()))
             .ToList();
     }
 
@@ -224,7 +231,25 @@ public sealed class CssAnimationTimeline
 
     private sealed record AnimationTrack(string Property, AnimationValueFormat Format, AnimationStop[] Stops)
     {
-        public float ValueAt(float progress)
+        private float _lastProgress = float.NaN;
+        private AnimatedNumericValue _lastSample;
+        private string? _customPropertyText;
+
+        public void Apply(StyleAccessor style, float progress)
+        {
+            if (progress != _lastProgress)
+            {
+                var sample = new AnimatedNumericValue(ValueAt(progress), Format.Prefix, Format.Suffix);
+                // Custom properties use the string overlay. Other targets share the quantized sample.
+                if (Property.StartsWith("--", StringComparison.Ordinal)) _customPropertyText = sample.Format();
+                else _lastSample = sample.Quantized();
+                _lastProgress = progress;
+            }
+            if (_customPropertyText != null) style.SetAnimated(Property, _customPropertyText);
+            else style.SetQuantizedAnimatedNumeric(Property, _lastSample);
+        }
+
+        private float ValueAt(float progress)
         {
             if (progress <= Stops[0].Progress) return Stops[0].Value;
             for (var index = 1; index < Stops.Length; index++)

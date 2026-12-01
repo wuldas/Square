@@ -20,9 +20,10 @@ import 'package:flutter/widgets.dart';
 ///            rows every frame (real widget/layout workload, not canvas), amber
 ///            #f59e0b
 /// Boxes are 30x30 with a 5px right / 4px bottom gap inside three Wrap rows so
-/// the packing matches the CSS flex-wrap grids (24 boxes per 900px line).
+/// the packing matches the CSS flex-wrap grids. A fourth Wrap adds one 4px box
+/// per animation frame as width increases and removes one as width decreases.
 ///
-/// Measurement contract (parent override): 900x1240 logical client window at
+/// Measurement contract (parent override): 1440x1240 logical client window at
 /// outer origin (100,100), warmup (default 2s) then a configurable measured
 /// window (default 30s). Frames are rasterized engine frames, not scanout:
 /// delayed FrameTiming batches are filtered by rasterFinishWallTime against
@@ -210,6 +211,11 @@ class _BenchmarkHarnessState extends State<BenchmarkHarness>
   late final Animation<Offset> _shift;
   late final Animation<double> _scale;
   final Stopwatch _animationClock = Stopwatch();
+  int? _pendingAnimationFrame;
+  int _animationFrames = 0;
+  int _mountedMutationCount = 0;
+  int _elementsAdded = 0;
+  int _elementsRemoved = 0;
   Timer? _animationTimer;
 
   Timer? _memoryTimer;
@@ -249,6 +255,9 @@ class _BenchmarkHarnessState extends State<BenchmarkHarness>
   @override
   void dispose() {
     _animationTimer?.cancel();
+    if (_pendingAnimationFrame case final id?) {
+      SchedulerBinding.instance.cancelFrameCallbackWithId(id);
+    }
     _animationClock.stop();
     _memoryTimer?.cancel();
     SchedulerBinding.instance.removeTimingsCallback(_onTimingsReported);
@@ -264,11 +273,24 @@ class _BenchmarkHarnessState extends State<BenchmarkHarness>
     final int remaining =
         nextFrame * _microsecondsPerSecond ~/ _targetFps - elapsed;
     _animationTimer = Timer(Duration(milliseconds: (remaining + 999) ~/ 1000), () {
-      _loop.value = (_animationClock.elapsedMicroseconds %
-              (6 * _microsecondsPerSecond)) /
-          (6 * _microsecondsPerSecond);
+      _pendingAnimationFrame ??=
+          SchedulerBinding.instance.scheduleFrameCallback(_onAnimationFrame);
       _scheduleAnimationFrame();
     });
+  }
+
+  void _onAnimationFrame(Duration timestamp) {
+    _pendingAnimationFrame = null;
+    final period = _loop.duration!.inMicroseconds;
+    _loop.value = (_animationClock.elapsedMicroseconds % period) / period;
+    _animationFrames++;
+    if (_loop.value < 0.5) {
+      _mountedMutationCount++;
+      _elementsAdded++;
+    } else if (_mountedMutationCount > 0) {
+      _mountedMutationCount--;
+      _elementsRemoved++;
+    }
   }
 
   @override
@@ -292,6 +314,7 @@ class _BenchmarkHarnessState extends State<BenchmarkHarness>
               _buildSection(
                   'opacity：只触发合成与重绘', _buildGrid(_buildFadeBox)),
               _buildSection('width：每帧触发布局（最贵）', _buildGrid(_buildWobbleBox)),
+              _buildSection('元素增删（每帧一个，宽 4 px）', _buildMutationGrid()),
             ],
           ),
         ),
@@ -323,7 +346,7 @@ class _BenchmarkHarnessState extends State<BenchmarkHarness>
           ),
           const SizedBox(height: 4),
           const Text(
-            '240 方块 × 3 组 · 6 秒循环 · 目标 60 FPS',
+            '240 方块 × 3 组动画 · 逐帧增删 · 目标 60 FPS',
             style: TextStyle(
               fontSize: 16,
               height: 1.15,
@@ -373,6 +396,21 @@ class _BenchmarkHarnessState extends State<BenchmarkHarness>
       children: List<Widget>.generate(_boxesPerGroup, (_) => buildBox()),
     );
   }
+
+  Widget _buildMutationGrid() => AnimatedBuilder(
+        animation: _loop,
+        builder: (context, child) => Wrap(
+          children: List<Widget>.filled(_mountedMutationCount, child!),
+        ),
+        child: const Padding(
+          padding: EdgeInsets.only(bottom: _boxMarginBottom),
+          child: SizedBox(
+            width: 4,
+            height: _boxSide,
+            child: ColoredBox(color: Color(0xFF10B981)),
+          ),
+        ),
+      );
 
   /// Transform transitions retain their static layout boxes and colored cores.
   Widget _buildTransformBox() {
@@ -486,6 +524,10 @@ class _BenchmarkHarnessState extends State<BenchmarkHarness>
           microseconds:
               (widget.config.warmupSeconds * _microsecondsPerSecond).round()));
       final start = await _readCpu();
+      final mutationStartCount = _mountedMutationCount;
+      final animationFramesAtStart = _animationFrames;
+      final addedAtStart = _elementsAdded;
+      final removedAtStart = _elementsRemoved;
       _measureStartWallUs = start.wallMicros;
       _frameWallTimes.removeWhere((timestamp) => timestamp < _measureStartWallUs);
       _memoryTask = _sampleMemory();
@@ -501,6 +543,10 @@ class _BenchmarkHarnessState extends State<BenchmarkHarness>
       await _memoryTask;
       if (_failed) return;
       final end = await _readCpu();
+      final mutationEndCount = _mountedMutationCount;
+      final animationFrames = _animationFrames - animationFramesAtStart;
+      final elementsAdded = _elementsAdded - addedAtStart;
+      final elementsRemoved = _elementsRemoved - removedAtStart;
       _measureEndWallUs = end.wallMicros;
       if (_latestFrameWallUs > _measureEndWallUs) {
         _timingsDrained.complete();
@@ -526,6 +572,11 @@ class _BenchmarkHarnessState extends State<BenchmarkHarness>
         'target': 'Flutter Windows Release',
         'seconds': seconds,
         'frames': frames,
+        'animationFrames': animationFrames,
+        'elementsAdded': elementsAdded,
+        'elementsRemoved': elementsRemoved,
+        'mutationStartCount': mutationStartCount,
+        'mutationEndCount': mutationEndCount,
         'fps': frames / seconds,
         'fpsDefinition': 'Rasterized Flutter engine FrameTiming records per '
             'native process measurement second; not physical scanout',

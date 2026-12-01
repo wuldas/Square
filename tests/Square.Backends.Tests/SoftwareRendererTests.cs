@@ -777,6 +777,29 @@ public class SoftwareRendererTests
     }
 
     [Fact]
+    public void RotatedSolidSpanMatchesPixelBlendingWithFractionalClipAndMixedDestinationAlpha()
+    {
+        static void Draw(RenderContext context, bool forcePixelClip)
+        {
+            context.Clear(Color.FromRgba(13, 120, 65, 91));
+            context.FillRect(new Rect(24, 0, 40, 48), new SolidColorBrush(Color.Blue));
+            context.PushClip(new Rect(1.75f, 2.75f, 59, 42));
+            if (forcePixelClip) context.PushClip(new RoundedRectGeometry(new Rect(-10, -10, 90, 70), 2, 2));
+            context.PushTransform(Matrix3x2.CreateRotation(.24f, new Vector2(32, 24)));
+            context.FillRect(new Rect(3, 4, 55, 36), new SolidColorBrush(Color.FromRgba(180, 61, 77, 129)));
+            context.PopTransform();
+            if (forcePixelClip) context.PopClip();
+            context.PopClip();
+        }
+
+        using var fast = CreateContext(64, 48);
+        using var reference = CreateContext(64, 48);
+        Draw(fast, false);
+        Draw(reference, true);
+        Assert.Equal(reference.GetBitmap().Pixels, fast.GetBitmap().Pixels);
+    }
+
+    [Fact]
     public void RotatedRightAngleCoveragePreservesHalfOpenEdgesOnExactSampleGrid()
     {
         // 逆矩阵 m11 恰为 0（X 约束退化为常量检查），且矩形边缘恰好落在采样坐标上：

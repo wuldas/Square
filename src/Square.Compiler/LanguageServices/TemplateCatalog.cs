@@ -497,17 +497,16 @@ public sealed class TemplateCatalog
             _htmlBuiltIns.TryGetValue(AsciiLower(localName), out var html)) result.Add(html);
         if ((namespaceUri == null || namespaceUri == HtmlNamespaceUri) &&
             _customHtml.TryGetValue(localName, out var custom)) result.Add(custom);
-        if (namespaceUri == null || namespaceUri == SquareNamespaceUri || namespaceUri == SvgNamespaceUri)
-            result.AddRange(_builtIns.Values.Where(candidate =>
-                (namespaceUri == null || candidate.NamespaceUri == namespaceUri) &&
-                candidate.LocalName.Equals(localName, candidate.NamespaceUri == SvgNamespaceUri
-                    ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase)));
-        result.AddRange(_exports.Where(candidate =>
-            (namespaceUri == null || candidate.NamespaceUri == namespaceUri) &&
-            candidate.LocalName.Equals(localName, StringComparison.Ordinal)));
+        if (_builtIns.TryGetValue(localName, out var builtIn) &&
+            (namespaceUri == null || builtIn.NamespaceUri == namespaceUri) &&
+            (builtIn.NamespaceUri != SvgNamespaceUri || builtIn.LocalName == localName))
+            result.Add(builtIn);
+        foreach (var candidate in _exports)
+            if ((namespaceUri == null || candidate.NamespaceUri == namespaceUri) && candidate.LocalName == localName)
+                result.Add(candidate);
         if (namespaceUri == null || namespaceUri == LocalNamespaceUri)
             result.AddRange(ResolveLocalCandidates(localName, context));
-        return DistinctComponents(result);
+        return result.Count <= 1 ? result : DistinctComponents(result);
     }
 
     private static string AsciiLower(string name)

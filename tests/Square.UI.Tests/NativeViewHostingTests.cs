@@ -116,6 +116,31 @@ public sealed class NativeViewHostingTests
         Assert.True(probe.Layout.IsVisible);
     }
 
+    [Theory]
+    [InlineData("hidden")]
+    [InlineData("collapse")]
+    public void NativeViewSynchronizerRespectsInheritedCssVisibilityAndLocalOverride(string visibility)
+    {
+        var root = new View();
+        var probe = new NativeProbe();
+        root.Children.Add(probe);
+        var nativeViews = new NativeViewSynchronizer(root);
+        nativeViews.Synchronize(1f);
+        Assert.True(probe.Layout.IsVisible);
+
+        root.Style.Set("visibility", visibility);
+        nativeViews.Synchronize(1f);
+        Assert.False(probe.Layout.IsVisible);
+
+        probe.Style.Set("visibility", "visible");
+        nativeViews.Synchronize(1f);
+        Assert.True(probe.Layout.IsVisible);
+
+        root.Style.Set("display", "none");
+        nativeViews.Synchronize(1f);
+        Assert.False(probe.Layout.IsVisible);
+    }
+
     private sealed class LoadedProbe : UIElement
     {
         public bool LoadedCoreCalled { get; private set; }

@@ -23,7 +23,7 @@ internal sealed class NativeViewSynchronizer(Element root)
         // Geometry and visibility can change without a structural edit.
         foreach (var (element, view) in _views)
             view.SynchronizeNativeView(new NativeViewLayout(element.Geometry, dpiScale,
-                element.IsEffectivelyVisible && element.IsCssDisplayed()));
+                element.IsEffectivelyVisible && element.IsCssDisplayed() && !element.IsCssVisibilityHidden()));
     }
 
     private void Collect(Element element)

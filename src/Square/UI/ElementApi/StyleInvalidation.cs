@@ -31,8 +31,9 @@ internal static class StyleInvalidation
             "z-index" or "visibility" or "user-select" or "cursor" =>
                 ElementInvalidation.Paint | ElementInvalidation.DisplayTree | ElementInvalidation.HitTest,
 
+            // The child clip can change while the parent's own paint bounds stay the same.
             "overflow" or "overflow-x" or "overflow-y" or "scrollbar-width" or "scrollbar-gutter" =>
-                ElementInvalidation.Layout | ElementInvalidation.Paint |
+                ElementInvalidation.Layout | ElementInvalidation.Paint | ElementInvalidation.Composite |
                 ElementInvalidation.DisplayTree | ElementInvalidation.HitTest,
 
             _ when IsLayoutProperty(property) => ElementInvalidation.Layout,

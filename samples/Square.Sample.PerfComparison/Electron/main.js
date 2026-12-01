@@ -7,7 +7,7 @@ const path = require('path');
 
 // Standalone Electron benchmark app (shared cross-target contract):
 //   square-electron-perf.exe --seconds 30 --warmup 2 --output C:\abs\result.json
-// The app opens a visible 900x1240-client window at outer origin (100,100), runs the
+// The app opens a visible 1440x1240-client window at outer origin (100,100), runs the
 // 720-box CSS animation workload, skips --warmup seconds of animated warmup, measures
 // for --seconds seconds, and emits the shared result JSON (compact, unrounded) to
 // stdout and, when --output is given, to that file. Exit codes: 0 measured, 1 runtime
@@ -40,7 +40,7 @@ app.once('quit', () => {
   try { fs.rmSync(ownedUserDataDir, { recursive: true, force: true }); }
   catch (error) { console.error('Temporary profile cleanup: ' + error.message); }
 });
-// Pin the device scale so the 900x1240 CSS client is 900x1240 physical pixels at the
+// Pin the device scale so the 1440x1240 CSS client is 1440x1240 physical pixels at the
 // benchmark display's 100% scale regardless of OS DPI settings.
 app.commandLine.appendSwitch('force-device-scale-factor', '1');
 
@@ -174,6 +174,11 @@ function writeResult(report) {
     target: 'electron',
     seconds: report.s,
     frames: Math.round(report.f),
+    animationFrames: report.f,
+    elementsAdded: report.elementsAdded,
+    elementsRemoved: report.elementsRemoved,
+    mutationStartCount: report.mutationStartCount,
+    mutationEndCount: report.mutationEndCount,
     fps: report.f / report.s,
     fpsDefinition: 'Electron renderer requestAnimationFrame callbacks per measured second; not presented-frame or scanout telemetry',
     cpuSeconds,
@@ -216,10 +221,10 @@ function createWindow() {
   Menu.setApplicationMenu(null);
   window = new BrowserWindow({
     // useContentSize makes width/height the web page (client) size: exactly
-    // 900x1240 CSS pixels; the outer frame is placed at origin (100,100).
+    // 1440x1240 CSS pixels; the outer frame is placed at origin (100,100).
     x: 100,
     y: 100,
-    width: 900,
+    width: 1440,
     height: 1240,
     useContentSize: true,
     show: true,
@@ -260,8 +265,8 @@ ipcMain.on('perf-bench:report', (_event, report) => {
   if (!report || typeof report !== 'object' || typeof report.state !== 'string') return;
   if (report.state === 'ready') {
     const dpr = report.dpr;
-    if (report.w !== 900 || report.h !== 1240 || dpr !== 1) {
-      fail('client viewport is ' + report.w + 'x' + report.h + ' at devicePixelRatio ' + dpr + ', expected exactly 900x1240 at 1');
+    if (report.w !== 1440 || report.h !== 1240 || dpr !== 1) {
+      fail('client viewport is ' + report.w + 'x' + report.h + ' at devicePixelRatio ' + dpr + ', expected exactly 1440x1240 at 1');
       return;
     }
     readyGeometry = { w: report.w, h: report.h };

@@ -218,11 +218,10 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
             RasterizeTransformedRect(rect, ClipRect(TransformRect(rect)), brush, inverse);
             return;
         }
-        var inverseAxisAligned = Matrix3x2.Invert(_currentTransform, out var value) ? value : Matrix3x2.Identity;
         var clipped = ClipRect(TransformRect(rect));
         if (clipped.IsEmpty) return;
         if (brush is SolidColorBrush solid) BlendRect(clipped, solid.Color);
-        else BlendBrush(clipped, brush, inverseAxisAligned);
+        else BlendBrush(clipped, brush, Matrix3x2.Invert(_currentTransform, out var value) ? value : Matrix3x2.Identity);
     }
 
     private void RasterizeTransformedRect(Rect source, Rect bounds, Brush brush, Matrix3x2 inverse)
@@ -256,6 +255,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         {
             // 纯色：颜色与逆矩阵分量在循环外解析；每行只算 y 采样项，列方向逐步推进 x 采样点。
             var color = solid.Color;
+            var canBlendSpan = !_hasGeometryClip && _coverageRecorder == null;
             for (var y = y0; y < y1; y++)
             {
                 var topRowX = (y + 0.25f) * m21;
@@ -292,6 +292,14 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
                 {
                     if (x >= interiorStart && x < interiorEnd)
                     {
+                        // Both ends inside a rectangular clip imply every center in the span is visible.
+                        if (x == interiorStart && canBlendSpan && IsPointVisible(x + 0.5f, y + 0.5f) &&
+                            IsPointVisible(interiorEnd - 0.5f, y + 0.5f))
+                        {
+                            BlendSolidSpan(y, x, interiorEnd, color);
+                            x = interiorEnd - 1;
+                            continue;
+                        }
                         BlendPixelCoverage(x, y, color, 4, 4);
                         continue;
                     }
@@ -513,37 +521,12 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
             return true;
         }
 
-        var srcBlue = blue * alpha;
-        var srcGreen = green * alpha;
-        var srcRed = red * alpha;
         var rowStart = x0 * 4;
-        var rowEnd = x1 * 4;
+        var rowLength = (x1 - x0) * 4;
         for (var y = y0; y < y1; y++)
         {
-            var row = _surface.GetRowSpan(y);
-            for (var offset = rowStart; offset < rowEnd; offset += 4)
-            {
-                var destinationAlpha = row[offset + 3];
-                if (destinationAlpha == 0)
-                {
-                    // outA=alpha，通道=(c*alpha+0)/alpha=c：直接写原色与量化 alpha（整除精确）。
-                    row[offset] = blue;
-                    row[offset + 1] = green;
-                    row[offset + 2] = red;
-                    row[offset + 3] = alpha;
-                    continue;
-                }
-                if (destinationAlpha == 255)
-                {
-                    // outA=255；((row*255)*invA)/255 == row*invA（精确），每次混合只余一次乘一除。
-                    row[offset] = (byte)((srcBlue + row[offset] * inverseAlpha) / 255);
-                    row[offset + 1] = (byte)((srcGreen + row[offset + 1] * inverseAlpha) / 255);
-                    row[offset + 2] = (byte)((srcRed + row[offset + 2] * inverseAlpha) / 255);
-                    row[offset + 3] = 255;
-                    continue;
-                }
-                BlendStraightBitmapPixel(row, offset, blue, green, red, alpha);
-            }
+            var row = _surface.GetRowSpan(y).Slice(rowStart, rowLength);
+            BlendSolidRowCore(row, blue, green, red, alpha, groupOpacity: true);
         }
         return true;
     }
@@ -1064,7 +1047,10 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         }
     }
 
-    private static void BlendSolidRow(Span<byte> row, byte blue, byte green, byte red, byte alpha)
+    private static void BlendSolidRow(Span<byte> row, byte blue, byte green, byte red, byte alpha) =>
+        BlendSolidRowCore(row, blue, green, red, alpha, groupOpacity: false);
+
+    private static void BlendSolidRowCore(Span<byte> row, byte blue, byte green, byte red, byte alpha, bool groupOpacity)
     {
         var offset = 0;
         if (Vector.IsHardwareAccelerated && row.Length >= Vector<byte>.Count)
@@ -1074,7 +1060,8 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
             Vector.Widen(source, out var sourceLow, out var sourceHigh);
             var sourceAlpha = new Vector<ushort>(alpha);
             var inverseAlpha = new Vector<ushort>((ushort)(255 - alpha));
-            var rounding = new Vector<ushort>(127);
+            // Layer composition truncates opaque channels. A normal solid fill rounds them.
+            var rounding = new Vector<ushort>((ushort)(groupOpacity ? 0 : 127));
             sourceLow = sourceLow * sourceAlpha + rounding;
             sourceHigh = sourceHigh * sourceAlpha + rounding;
             for (; offset <= row.Length - Vector<byte>.Count; offset += Vector<byte>.Count)
@@ -1082,7 +1069,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
                 var destination = new Vector<byte>(row.Slice(offset, Vector<byte>.Count));
                 if (!Vector.EqualsAll(Vector.AsVectorUInt32(destination) & alphaMask, alphaMask))
                 {
-                    BlendSolidRowScalar(row.Slice(offset, Vector<byte>.Count), blue, green, red, alpha);
+                    BlendSolidRowScalar(row.Slice(offset, Vector<byte>.Count), blue, green, red, alpha, groupOpacity);
                     continue;
                 }
                 Vector.Widen(destination, out var low, out var high);
@@ -1094,11 +1081,17 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
                 Vector.Narrow(low, high).CopyTo(row.Slice(offset, Vector<byte>.Count));
             }
         }
-        BlendSolidRowScalar(row[offset..], blue, green, red, alpha);
+        BlendSolidRowScalar(row[offset..], blue, green, red, alpha, groupOpacity);
     }
 
-    private static void BlendSolidRowScalar(Span<byte> row, byte blue, byte green, byte red, byte alpha)
+    private static void BlendSolidRowScalar(Span<byte> row, byte blue, byte green, byte red, byte alpha, bool groupOpacity)
     {
+        if (groupOpacity)
+        {
+            for (var i = 0; i < row.Length; i += 4)
+                BlendStraightBitmapPixel(row, i, blue, green, red, alpha);
+            return;
+        }
         var inverseAlpha = 255 - alpha;
         var offset = 0;
         for (; offset < row.Length; offset += 4)
@@ -1212,7 +1205,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
                 while (visibleEnd > visibleStart && visibleEnd - 1 + .5f >= singleClip.Bounds.Right) visibleEnd--;
                 if (scanline.TryGetSpans(y, visibleStart, visibleEnd, singleClip.PolygonInverse, out var spans))
                 {
-                    foreach (var span in spans) BlendGradientSpan(y, span.Start, span.End, color);
+                    foreach (var span in spans) BlendSolidSpan(y, span.Start, span.End, color);
                     continue;
                 }
             }
@@ -1221,7 +1214,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         }
     }
 
-    private void BlendGradientSpan(int y, int start, int end, Color color)
+    private void BlendSolidSpan(int y, int start, int end, Color color)
     {
         color = ApplyOpacity(color);
         var alpha = color.A;

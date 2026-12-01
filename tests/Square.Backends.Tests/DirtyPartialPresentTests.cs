@@ -469,6 +469,31 @@ public class DirtyPartialPresentTests
     }
 
     [Fact]
+    public void TogglingOverflowClipRepaintsPreviouslyVisibleAndNewlyExposedChildren()
+    {
+        var root = new View { Geometry = new Rect(0, 0, 240, 80) };
+        var parent = new View { Geometry = new Rect(8, 8, 40, 40) };
+        parent.Children.Add(new ColorPaintElement(Color.Red) { Geometry = new Rect(20, 16, 160, 24) });
+        root.Children.Add(parent);
+        var tree = new DisplayTree();
+        tree.BuildFrom(root);
+        using var bitmap = new Bitmap(240, 80);
+        using var context = new RenderContext(bitmap, 1f);
+        PresentFrame(tree, context, root, Color.White, expectFullFrame: true);
+        AssertPixel(bitmap, 150, 25, Color.Red);
+
+        parent.Style.Set("overflow", "hidden");
+        PresentFrame(tree, context, root, Color.White);
+        AssertPixel(bitmap, 150, 25, Color.White);
+        AssertFrameMatchesReference(tree, bitmap, 240, 80, Color.White);
+
+        parent.Style.Set("overflow", "visible");
+        PresentFrame(tree, context, root, Color.White);
+        AssertPixel(bitmap, 150, 25, Color.Red);
+        AssertFrameMatchesReference(tree, bitmap, 240, 80, Color.White);
+    }
+
+    [Fact]
     public void DirtyRenderRepaintsPushClipVisualBounds()
     {
         var root = new View { Geometry = new Rect(0, 0, 220, 80) };
@@ -572,6 +597,28 @@ public class DirtyPartialPresentTests
     // ---------------------------------------------------------------------------
     // Scroll / fixed / geometry conversions.
     // ---------------------------------------------------------------------------
+
+    [Fact]
+    public void StandaloneDisplayNodeRenderUsesCurrentScrollOffsetForClippingAndReplay()
+    {
+        var scroller = new View { Geometry = new Rect(0, 0, 40, 40) };
+        scroller.Style.CssText = "overflow-y: auto; scrollbar-width: none";
+        scroller.SetScrollContentSize(new Size(40, 120));
+        var child = new ColorPaintElement(Color.Red) { Geometry = new Rect(0, 60, 40, 20) };
+        scroller.Children.Add(child);
+        var node = new DisplayNode { Element = scroller };
+        node.Children.Add(new DisplayNode { Element = child });
+        using var bitmap = new Bitmap(40, 40);
+        using var context = new RenderContext(bitmap, 1f);
+
+        context.Clear(Color.White);
+        node.Render(context);
+        AssertPixel(bitmap, 10, 10, Color.White);
+
+        scroller.ScrollTop = 60;
+        node.Render(context, new Rect(0, 0, 40, 20));
+        AssertPixel(bitmap, 10, 10, Color.Red);
+    }
 
     [Fact]
     public void ScrollWithVisibleOverflowXRepaintsOverflowStrip()
@@ -865,6 +912,25 @@ public class DirtyPartialPresentTests
         Assert.Equal(0, bitmap.Pixels[pixel + 1]);
         Assert.Equal(255, bitmap.Pixels[pixel + 2]);
         Assert.Equal(255, bitmap.Pixels[pixel + 3]);
+    }
+
+    [Fact]
+    public void DisplayNodeKeepsEqualZOrderWhenSortingManyChildren()
+    {
+        var root = new DisplayNode { Element = new View() };
+        var lower = new List<DisplayNode>();
+        var upper = new List<DisplayNode>();
+        for (var i = 0; i < 32; i++)
+        {
+            var child = new DisplayNode { Element = new View { ZIndex = i % 2 } };
+            root.Children.Add(child);
+            (i % 2 == 0 ? lower : upper).Add(child);
+        }
+
+        using var context = new CountingRenderContext();
+        root.Render(context);
+
+        Assert.Equal(lower.Concat(upper), root.Children);
     }
 
     [Fact]

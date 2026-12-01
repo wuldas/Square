@@ -25,11 +25,11 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   project.set_dart_entrypoint_arguments(std::move(command_line_arguments));
 
   FlutterWindow window(project);
-  // Benchmark contract: 900x1240 logical (DIP) client area at outer origin
+  // Benchmark contract: 1440x1240 logical (DIP) client area at outer origin
   // (100,100). Win32Window::Create maps size to the CLIENT rect via
-  // AdjustWindowRect, so the Flutter view is exactly 900x1240 logical px.
+  // AdjustWindowRect, so the Flutter view is exactly 1440x1240 logical px.
   Win32Window::Point origin(100, 100);
-  Win32Window::Size size(900, 1240);
+  Win32Window::Size size(1440, 1240);
   if (!window.Create(L"Flutter Perf Comparison", origin, size)) {
     return EXIT_FAILURE;
   }

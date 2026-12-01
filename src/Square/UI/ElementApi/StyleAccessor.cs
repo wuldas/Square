@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using Square.CSS.Engine;
 using Square.CSS.Properties;
 
 namespace Square.UI.ElementApi;
@@ -24,6 +25,10 @@ public sealed class StyleAccessor
     private long _scrollStyleRevision;
     private long _inlineStyleRevision;
     private bool? _displayNone;
+    private CssSiblingIndex? _selectorSiblings;
+
+    internal CssSiblingIndex SelectorSiblings => _selectorSiblings ??= new(_owner.Children);
+    internal void InvalidateSelectorSiblings() => _selectorSiblings = null;
 
     internal long ScrollStyleRevision => _scrollStyleRevision;
 
@@ -326,7 +331,11 @@ public sealed class StyleAccessor
         if (property.StartsWith("--", StringComparison.Ordinal))
             return SetAnimated(property, value.Format());
 
-        var canonical = value.Quantized();
+        return SetQuantizedAnimatedNumeric(property, value.Quantized());
+    }
+
+    internal bool SetQuantizedAnimatedNumeric(string property, AnimatedNumericValue canonical)
+    {
         _animatedNumericStyles ??= [];
         var hadNumeric = _animatedNumericStyles.TryGetValue(property, out var previousNumeric);
         var replacedString = _animatedStyles?.ContainsKey(property) == true;
@@ -680,7 +689,7 @@ public sealed class StyleAccessor
     /// 判定值是否为有限像素/无单位数值长度（如 <c>240</c>、<c>12.5px</c>）。
     /// auto、百分比、calc/min/max、em/rem 等单位、移除（null）一律否定。零分配。
     /// </summary>
-    private static bool TryGetFinitePixelPoints(string? value, out float points)
+    internal static bool TryGetFinitePixelPoints(string? value, out float points)
     {
         points = 0f;
         if (string.IsNullOrEmpty(value)) return false;

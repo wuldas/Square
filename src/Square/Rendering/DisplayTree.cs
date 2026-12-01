@@ -89,10 +89,17 @@ public sealed class DisplayTree
     private bool SynchronizeChildren(DisplayNode parent, Element element)
     {
         var changed = false;
-        if (!element.IsCssDisplayed())
+        if ((element.Children.Count == 0 && element.VisualSidecars.Count == 0) || !element.IsCssDisplayed())
         {
             changed = parent.Children.Count > 0;
             parent.Children.Clear();
+            return changed;
+        }
+
+        if (ChildrenMatchDocumentOrder(parent, element))
+        {
+            foreach (var child in parent.Children)
+                changed |= SynchronizeChildren(child, child.Element!);
             return changed;
         }
 
@@ -153,6 +160,21 @@ public sealed class DisplayTree
         parent.Children.Clear();
         parent.Children.AddRange(synchronized);
         return changed;
+    }
+
+    private static bool ChildrenMatchDocumentOrder(DisplayNode parent, Element element)
+    {
+        if (element.VisualSidecars.Count != 0 || parent.Children.Count != element.Children.Count) return false;
+        var index = 0;
+        var previousZ = int.MinValue;
+        foreach (var child in element.Children)
+        {
+            var z = child.ZIndex;
+            if (!ReferenceEquals(parent.Children[index++].Element, child) || !child.IsVisible ||
+                child.Style.IsDisplayNone || z < previousZ) return false;
+            previousZ = z;
+        }
+        return true;
     }
 
     /// <summary>将指定矩形加入脏区队列（client 屏幕空间）。</summary>
@@ -218,7 +240,7 @@ public sealed class DisplayTree
 
         if (!element.IsCssDisplayed())
         {
-            node.FinishPrepare(parentMatrix, _fixedRootSet);
+            node.ResetPreparedState(parentMatrix);
             node.MarkPrepared(_frameStamp, parentMatrix);
             return false;
         }
@@ -675,21 +697,29 @@ public sealed class DisplayTree
 
     private Element? HitTestScrollbar(Point point, bool includeOwnedChrome)
     {
+        var hit = HitTest(point, includeOwnedChrome, out var onScrollbar);
+        return onScrollbar ? hit : null;
+    }
+
+    internal Element? HitTest(Point point, bool includeOwnedChrome, out bool onScrollbar)
+    {
+        onScrollbar = false;
         for (var i = _popups.Count - 1; i >= 0; i--)
         {
             var popup = _popups[i];
-            if (!IsVisibleOpenPopup(popup) || popup.HitTestPopup(point) == null) continue;
-            return HitTestPopupScrollbar(popup, point, includeOwnedChrome: includeOwnedChrome);
+            if (!IsVisibleOpenPopup(popup) || popup.HitTestPopup(point) is not { } content) continue;
+            var scrollbar = HitTestPopupScrollbar(popup, point, includeOwnedChrome);
+            onScrollbar = scrollbar != null;
+            return scrollbar ?? content;
         }
         var mode = includeOwnedChrome ? HitTestMode.IncludeOwnedScrollbars : HitTestMode.Scrollbars;
         for (var i = _fixedRoots.Count - 1; i >= 0; i--)
         {
-            var hit = HitTestLayer(_fixedRoots[i], point, mode, out var onScrollbar);
-            if (hit != null) return onScrollbar ? hit : null;
+            var hit = HitTestLayer(_fixedRoots[i], point, mode, out onScrollbar);
+            if (hit != null) return hit;
         }
         if (_fixedRootSet.Contains(_root)) return null;
-        var target = HitTestLayer(_root, point, mode, out var scrollbar);
-        return scrollbar ? target : null;
+        return HitTestLayer(_root, point, mode, out onScrollbar);
     }
 
     private static Element? HitTestPopupScrollbar(IPopupElement popup, Point point, bool includeOwnedChrome)
@@ -744,7 +774,7 @@ public sealed class DisplayTree
         if (visibilityHidden) return false;
         if (element is ITextEditor { OwnsScrollbarChrome: true } editor)
             return includeOwnedChrome && editor.GetScrollbarPartAt(point) != ScrollbarPart.None;
-        return element.IsScrollLayoutContainer() && element.GetScrollbarMetrics().HitTest(point) != ScrollbarPart.None;
+        return element.HasScrollbarGutterPotential && element.GetScrollbarMetrics().HitTest(point) != ScrollbarPart.None;
     }
 
     private static bool IsVisibleOpenPopup(IPopupElement popup) =>
