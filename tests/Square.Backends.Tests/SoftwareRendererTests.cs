@@ -1455,7 +1455,7 @@ public class SoftwareRendererTests
         Render(title, clipped);
         clipped.PopClip();
 
-        Assert.Contains((byte)255, full.GetBitmap().Pixels);
+        Assert.Contains(full.GetBitmap().Pixels, value => value > 0);
         Assert.Equal(full.GetBitmap().Pixels, clipped.GetBitmap().Pixels);
 
         title.Style.Set("line-height", "13px");

@@ -1,18 +1,17 @@
-using System.Runtime.InteropServices;
+using System.Buffers.Binary;
 using System.Text;
 using Square.Graphics;
-using StbTrueTypeSharp;
 
 namespace Square.Text.Glyph;
 
-/// <summary>基于 stb_truetype 的字形光栅器，用于非 Windows 平台或自定义字体的回退光栅化。</summary>
-internal sealed class StbGlyphRasterizer
+/// <summary>将 OpenType 轮廓转换为各后端共用的灰度掩码。</summary>
+internal sealed class ManagedGlyphRasterizer
 {
     private readonly Dictionary<GlyphKey, RasterizedGlyph?> _cache = [];
     private readonly FontCollection _fonts = FontCollection.Shared;
     private readonly bool _cacheGlyphs;
 
-    public StbGlyphRasterizer(bool cacheGlyphs = true)
+    public ManagedGlyphRasterizer(bool cacheGlyphs = true)
     {
         _cacheGlyphs = cacheGlyphs;
     }
@@ -35,79 +34,40 @@ internal sealed class StbGlyphRasterizer
         var effectiveFont = entry.Family == font.Family
             ? font
             : new Font(entry.Family, font.Size, font.Weight, font.Style);
-        if (!_cacheGlyphs) return RasterizeStb(entry, effectiveFont, rune);
+        if (!_cacheGlyphs) return RasterizeRune(entry, effectiveFont.Size, rune);
         var key = new GlyphKey(effectiveFont.Family, effectiveFont.Size, effectiveFont.Weight, effectiveFont.Style,
             rune.Value, _fonts.CustomGeneration);
         if (_cache.TryGetValue(key, out var cached)) return cached;
 
-        var glyph = RasterizeStb(entry, effectiveFont, rune);
+        var glyph = RasterizeRune(entry, effectiveFont.Size, rune);
         _cache[key] = glyph;
         return glyph;
     }
 
     public void Clear() => _cache.Clear();
 
-    private static unsafe RasterizedGlyph? RasterizeStb(FontEntry entry, Font font, Rune rune)
+    private static RasterizedGlyph? RasterizeRune(FontEntry entry, float size, Rune rune)
     {
         var info = entry.AcquireFontInfo();
         if (info == null) return null;
-        var index = StbTrueType.stbtt_FindGlyphIndex(info, rune.Value);
-        return index == 0 ? null : RasterizeGlyph(info, font.Size, index);
+        var index = info.GetGlyph(rune.Value);
+        return index == 0 ? null : RasterizeGlyph(info, size, index, 0);
     }
 
     internal static RasterizedGlyph? RasterizeGlyph(FontEntry entry, float size, ushort index, float subpixelX) =>
         entry.AcquireFontInfo() is { } info ? RasterizeGlyph(info, size, index, subpixelX) : null;
 
-    private static unsafe RasterizedGlyph? RasterizeGlyph(StbTrueType.stbtt_fontinfo info, float size, int index,
-        float subpixelX = 0)
+    private static RasterizedGlyph? RasterizeGlyph(OpenTypeFace face, float size, ushort index, float subpixelX)
     {
-        var scale = StbTrueType.stbtt_ScaleForMappingEmToPixels(info, size);
-        if (scale <= 0) return null;
-
-        int advanceWidth, leftSideBearing;
-        StbTrueType.stbtt_GetGlyphHMetrics(info, index, &advanceWidth, &leftSideBearing);
-
-        int width, height, xoff, yoff;
-        byte* bitmap = StbTrueType.stbtt_GetGlyphBitmapSubpixel(info, scale, scale, subpixelX, 0, index,
-            &width, &height, &xoff, &yoff);
-        try
-        {
-            if (bitmap == null || width <= 0 || height <= 0)
-            {
-                return new RasterizedGlyph
-                {
-                    Width = 0,
-                    Height = 0,
-                    Stride = 0,
-                    OffsetX = xoff,
-                    OffsetY = yoff,
-                    AdvanceX = advanceWidth * scale,
-                    Coverage = []
-                };
-            }
-
-            var stride = (width + 3) & ~3;
-            var coverage = new byte[stride * height];
-            for (var y = 0; y < height; y++)
-            {
-                Marshal.Copy((IntPtr)(bitmap + y * width), coverage, y * stride, width);
-            }
-
-            return new RasterizedGlyph
-            {
-                Width = width,
-                Height = height,
-                Stride = stride,
-                OffsetX = xoff,
-                OffsetY = yoff,
-                AdvanceX = advanceWidth * scale,
-                Coverage = coverage
-            };
-        }
-        finally
-        {
-            if (bitmap != null) StbTrueType.stbtt_FreeBitmap(bitmap, null);
-        }
+        if (!(size > 0 && size <= 4096) || !float.IsFinite(subpixelX) || index >= face.GlyphCount) return null;
+        var advance = face.GetAdvance(index, size);
+        var fitted = new GlyphOutline(1, subpixelX);
+        if (face.TryDrawGridFittedGlyph(index, size, fitted) &&
+            GlyphScanConverter.Rasterize(fitted.Edges, advance) is { } mask)
+            return mask;
+        var outline = new GlyphOutline(size / face.UnitsPerEm, subpixelX);
+        face.DrawGlyph(index, outline);
+        return GlyphScanConverter.Rasterize(outline.Edges, advance);
     }
 
     private readonly record struct GlyphKey(
@@ -119,7 +79,7 @@ internal sealed class StbGlyphRasterizer
         int CustomGeneration);
 }
 
-/// <summary>已加载或延迟加载的字体条目，封装 stbtt_fontinfo 与字体数据来源。</summary>
+/// <summary>已加载或延迟加载的 OpenType 字体面。</summary>
 internal sealed class FontEntry
 {
     private readonly string? _path;
@@ -128,7 +88,7 @@ internal sealed class FontEntry
     private byte[]? _data;
     private readonly object _infoGate = new();
     private volatile bool _fontInfoInitialized;
-    private StbTrueType.stbtt_fontinfo? _info;
+    private OpenTypeFace? _info;
 
     /// <summary>字体族名称。</summary>
     public string Family { get; }
@@ -171,28 +131,26 @@ internal sealed class FontEntry
     /// <summary>该字体面的 CSS 样式。</summary>
     public FontStyle Style { get; }
 
-    internal bool HasColorGlyphs { get; set; }
-
     /// <summary>字体在 TTC 中的偏移。</summary>
     public int Offset => _offset;
 
     /// <summary>获取字体文件字节。</summary>
     public byte[]? GetData() => EnsureData();
 
-    internal unsafe int GetFaceIndex(byte[] data)
+    internal int GetFaceIndex(byte[] data)
     {
         if (_offset == 0) return _collectionIndex;
-        fixed (byte* pointer = data)
+        if (data.Length >= 12 && data.AsSpan(0, 4).SequenceEqual("ttcf"u8))
         {
-            var count = StbTrueType.stbtt_GetNumberOfFonts(pointer);
+            var count = Math.Min(BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(8)), (uint)(data.Length - 12) / 4);
             for (var index = 0; index < count; index++)
-                if (StbTrueType.stbtt_GetFontOffsetForIndex(pointer, index) == _offset) return index;
+                if (OpenTypeFace.GetFaceOffset(data, index) == _offset) return index;
         }
-        return 0;
+        return -1;
     }
 
     /// <summary>按 CSS em 尺寸读取字体垂直度量。</summary>
-    public unsafe bool TryGetFontMetrics(float size, out FontMetrics metrics)
+    public bool TryGetFontMetrics(float size, out FontMetrics metrics)
     {
         var info = AcquireFontInfo();
         if (info == null)
@@ -201,53 +159,22 @@ internal sealed class FontEntry
             return false;
         }
 
-        int ascent, descent, lineGap;
-        StbTrueType.stbtt_GetFontVMetrics(info, &ascent, &descent, &lineGap);
-        var scale = StbTrueType.stbtt_ScaleForMappingEmToPixels(info, size);
-        var scaledAscent = ascent * scale;
-        var scaledDescent = descent * scale;
-        metrics = new FontMetrics(
-            -scaledAscent,
-            -scaledAscent,
-            -scaledDescent,
-            -scaledDescent,
-            lineGap * scale);
+        metrics = info.GetMetrics(size);
         return true;
     }
 
-    /// <summary>获取或初始化 stbtt_fontinfo；首次调用时加载字体数据。</summary>
+    /// <summary>获取字体面，首次调用时加载字体数据。</summary>
     /// <returns>字体信息；加载失败返回 null。</returns>
-    public StbTrueType.stbtt_fontinfo? AcquireFontInfo()
+    public OpenTypeFace? AcquireFontInfo()
     {
         if (_fontInfoInitialized) return _info;
         lock (_infoGate)
         {
             if (_fontInfoInitialized) return _info;
-            var data = EnsureData();
-            if (data is { Length: >= 12 })
-            {
-                var offset = _offset != 0 ? _offset : GetFaceOffset(data);
-                if (offset >= 0 && offset <= data.Length - 12)
-                {
-                    try
-                    {
-                        _info = StbTrueType.CreateFont(data, offset);
-                    }
-                    catch (Exception error) when (error.GetType() == typeof(Exception))
-                    {
-                        // STB reports unsupported faces, such as a non-Unicode cmap, with plain Exception.
-                    }
-                }
-            }
+            if (EnsureData() is { } data) _info = OpenTypeFace.Load(data, GetFaceIndex(data));
             _fontInfoInitialized = true;
             return _info;
         }
-    }
-
-    private unsafe int GetFaceOffset(byte[] data)
-    {
-        fixed (byte* pointer = data)
-            return StbTrueType.stbtt_GetFontOffsetForIndex(pointer, _collectionIndex);
     }
 
     private byte[]? EnsureData()
@@ -307,25 +234,17 @@ internal sealed class FontCollection
     /// 注册已加载的字体数据（FontFace.Load 成功后调用）。
     /// 同名族覆盖为自定义面，并优先于系统回退。
     /// </summary>
-    public void Register(
-        string family,
-        byte[] data,
-        int offset = 0,
-        FontWeight weight = FontWeight.Normal,
-        FontStyle style = FontStyle.Normal)
+    internal void Register(FontEntry entry)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(family);
-        ArgumentNullException.ThrowIfNull(data);
         lock (_gate)
         {
-            var entry = new FontEntry(family, data, offset, weight, style);
-            var norm = Normalize(family);
+            var norm = Normalize(entry.Family);
             if (!_customFaces.TryGetValue(norm, out var faces))
             {
                 faces = [];
                 _customFaces[norm] = faces;
             }
-            faces.RemoveAll(face => face.Weight == weight && face.Style == style);
+            faces.RemoveAll(face => face.Weight == entry.Weight && face.Style == entry.Style);
             faces.Add(entry);
             _customFamilies.Add(norm);
             // Custom faces are selected only by family name. They must not become
@@ -407,8 +326,7 @@ internal sealed class FontCollection
 
     internal FontEntry? ResolveGlyph(Font font, Rune rune, bool allowSystemFallback)
     {
-        static bool Covers(FontEntry entry, Rune rune) => entry.AcquireFontInfo() is { } info &&
-            StbTrueType.stbtt_FindGlyphIndex(info, rune.Value) != 0;
+        static bool Covers(FontEntry entry, Rune rune) => entry.AcquireFontInfo() is { } info && info.GetGlyph(rune.Value) != 0;
 
         lock (_gate)
         {
@@ -418,7 +336,8 @@ internal sealed class FontCollection
                 return Covers(custom, rune) ? custom : null;
             }
 
-            if (_byFamily.TryGetValue(font.Family, out var primary) && Covers(primary, rune))
+            var primary = ResolveFace(font.Family, font.Weight, font.Style) ?? _byFamily.GetValueOrDefault(font.Family);
+            if (primary != null && Covers(primary, rune))
                 return primary;
             if (!allowSystemFallback) return null;
 
@@ -691,12 +610,6 @@ internal sealed class FontCollection
             Alias("ui-monospace", mono);
             Alias("Consolas", mono);
         }
-    }
-
-    private static unsafe int GetTtcOffset(byte[] data, int index)
-    {
-        fixed (byte* p = data)
-            return StbTrueType.stbtt_GetFontOffsetForIndex(p, index);
     }
 
     private static string Normalize(string s)

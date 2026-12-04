@@ -74,9 +74,12 @@ public sealed class GodotRenderContext : IRenderContext, IDpiResizableRenderCont
     private int _glyphGeneration = -1;
     private float _glyphDpi = -1;
     private GRid _glyphAtlasTexture;
+    private GRid _glyphGammaTexture;
 
     private static readonly StringName BrushKindName = new("brush_kind");
     private static readonly StringName SolidColorName = new("solid_color");
+    private static readonly StringName GlyphGammaName = new("glyph_gamma");
+    private static readonly StringName GlyphGammaBucketName = new("glyph_gamma_bucket");
     private static readonly StringName GradientStartName = new("gradient_start");
     private static readonly StringName GradientEndName = new("gradient_end");
     private static readonly StringName GradientCenterName = new("gradient_center");
@@ -333,10 +336,11 @@ public sealed class GodotRenderContext : IRenderContext, IDpiResizableRenderCont
         if (OpenTypeTextLayoutProvider.GetParagraph(text) is { } paragraph)
         {
             var y = paragraph.SnapOriginY(origin.Y, _dpiScale);
+            var gammaBucket = GlyphMaskGamma.GetBucket(brush);
             foreach (var positioned in paragraph.Glyphs)
             {
                 var glyph = GetGlyph(text.Font, default, positioned.Face, positioned.Index);
-                PaintGlyph(glyph, origin.X + positioned.Origin.X, y + positioned.Origin.Y);
+                PaintGlyph(glyph, origin.X + positioned.Origin.X, y + positioned.Origin.Y, gammaBucket);
             }
         }
         else
@@ -360,10 +364,10 @@ public sealed class GodotRenderContext : IRenderContext, IDpiResizableRenderCont
         foreach (var decoration in text.GetDecorationRects(origin))
             AddTriangles(CreateQuad(decoration), paint);
 
-        void PaintGlyph(GlyphRecord glyph, float x, float y)
+        void PaintGlyph(GlyphRecord glyph, float x, float y, int gammaBucket = -1)
         {
             if (glyph.Width <= 0 || glyph.Height <= 0) return;
-            var glyphPaint = paint with { Kind = PaintKind.Glyph };
+            var glyphPaint = paint with { Kind = PaintKind.Glyph, GammaBucket = gammaBucket };
             AddGlyphQuad(new Rect(x + glyph.OffsetX, y + glyph.OffsetY, glyph.Width, glyph.Height), glyph, glyphPaint);
         }
     }
@@ -562,6 +566,8 @@ public sealed class GodotRenderContext : IRenderContext, IDpiResizableRenderCont
         _gradientCache.Clear();
         if (_glyphAtlasTexture.IsValid)
             RenderingServer.FreeRid(_glyphAtlasTexture);
+        if (_glyphGammaTexture.IsValid)
+            RenderingServer.FreeRid(_glyphGammaTexture);
         RenderingServer.FreeRid(_compositeMaterial);
         RenderingServer.FreeRid(_compositeItem);
         RenderingServer.FreeRid(_rootItem);
@@ -894,6 +900,17 @@ public sealed class GodotRenderContext : IRenderContext, IDpiResizableRenderCont
         var material = CreateMaterial(_paintShader, materials);
         RenderingServer.MaterialSetParam(material, BrushKindName, (int)paint.Kind);
         RenderingServer.MaterialSetParam(material, SolidColorName, ToGodotColor(paint.Color));
+        if (paint.Kind == PaintKind.Glyph && paint.GammaBucket >= 0)
+        {
+            if (!_glyphGammaTexture.IsValid)
+            {
+                using var lookup = GImage.CreateFromData(GlyphMaskGamma.TableWidth, GlyphMaskGamma.BucketCount,
+                    false, GImage.Format.R8, GlyphMaskGamma.CopyTables());
+                _glyphGammaTexture = RenderingServer.Texture2DCreate(lookup);
+            }
+            RenderingServer.MaterialSetParam(material, GlyphGammaName, _glyphGammaTexture);
+            RenderingServer.MaterialSetParam(material, GlyphGammaBucketName, paint.GammaBucket);
+        }
         RenderingServer.MaterialSetParam(material, ClipEnabledName, !Contains(PhysicalBounds, clip));
         RenderingServer.MaterialSetParam(material, ClipRectName, ToGodotRect(clip, origin));
         RenderingServer.MaterialSetParam(material, MaskEnabledName, mask != null);
@@ -1495,6 +1512,8 @@ public sealed class GodotRenderContext : IRenderContext, IDpiResizableRenderCont
         Rect Source,
         Matrix3x2 Transform)
     {
+        public int GammaBucket { get; init; } = -1;
+
         public static Paint ForSolid(SColor color) => new(PaintKind.Solid, color, default, default, default, 0, null, 0, null, default, Matrix3x2.Identity);
         public static Paint ForLinear(LinearGradientBrush brush) => new(PaintKind.Linear, SColor.White, brush.Start, brush.End, default, 0, Snapshot(brush.Stops), brush.SpreadMethod, null, default, Matrix3x2.Identity);
         public static Paint ForRadial(RadialGradientBrush brush) => new(PaintKind.Radial, SColor.White, default, default, brush.Center, brush.Radius, Snapshot(brush.Stops), brush.SpreadMethod, null, default, Matrix3x2.Identity);

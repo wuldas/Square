@@ -27,10 +27,10 @@ internal sealed class DomTextContent
 
 internal static class ControlDrawing
 {
-    internal const float ButtonOpticalCenterYOffset = 1f;
-    internal const float SelectOpticalCenterYOffset = 1f;
+    internal const float ButtonOpticalCenterYOffset = 0.5f;
+    internal const float SelectOpticalCenterYOffset = 0.5f;
 
-    private static readonly StbGlyphRasterizer FontFileRasterizer = new();
+    private static readonly ManagedGlyphRasterizer FontFileRasterizer = new();
     private static readonly object FontFileRasterizerSync = new();
 
     /// <summary>从元素 CSS 字体相关属性解析 <see cref="Font"/>（font-family/size/weight/style）。</summary>

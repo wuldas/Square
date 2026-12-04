@@ -113,6 +113,8 @@ public sealed class TextLayout
 
 实现参考 SkiaSharp 4.150.1 的字体缩放与字形偏移，以及 SkParagraph 的断行顺序。非 Skia 后端使用独立的 HarfBuzzSharp。Software 和 Vulkan 的像素对齐路径采用 Skia 的四档横向亚像素位置。Direct2D 在共享布局的字形簇基线上用 DirectWrite 绘制彩色字体。系统字体匹配、彩色字形、字体 hinting 和抗锯齿仍随平台及后端而异。双向分段使用 Square 的 `BidiText`，断行机会使用 Square 的空白和 CJK 规则。完整的 ICU 双向控制符和语言词典断行仍属 M7。[SKShaper 源码](https://github.com/mono/SkiaSharp/blob/c3e4f4c20e1f23ab74d31a8838a5bd6dc55365f2/source/SkiaSharp.HarfBuzz/SkiaSharp.HarfBuzz/SKShaper.cs#L54-L100) · [SkParagraph 断行源码](https://github.com/mono/skia/blob/0aa2d542e833ffd1d4d1b68a5152375e7f65ce11/modules/skparagraph/src/TextWrapper.cpp#L52-L74) · [Skia 字形掩码定位源码](https://github.com/mono/skia/blob/0aa2d542e833ffd1d4d1b68a5152375e7f65ce11/src/core/SkGlyphRunPainter.cpp#L120-L150)
 
+共享字形路径通过 HarfBuzz 读取 TrueType 和 CFF 轮廓，再由 C# 按 Skia 的解析抗锯齿思路积分扫描带，生成 8 位灰度掩码。对同一字体文件、字形编号、设备像素字号和位置，各平台计算同一份覆盖率。绘制时按前景亮度，从八档 sRGB gamma 和对比度表中选择一档修正边缘覆盖率。共享路径按设备像素字号和 `gasp` 表对静态 TrueType 字形执行网格拟合，包括复合字形的组件与父字形指令，并沿用 HarfBuzz 的字形步进。可变 TrueType、CFF 和无法执行指令的字形使用原始轮廓。 [Skia 解析抗锯齿源码](https://github.com/mono/skia/blob/0aa2d542e833ffd1d4d1b68a5152375e7f65ce11/src/core/SkScan_AAAPath.cpp#L34-L88) · [Skia 字形 gamma 源码](https://github.com/mono/skia/blob/0aa2d542e833ffd1d4d1b68a5152375e7f65ce11/src/core/SkMaskGamma.cpp#L74-L131)
+
 ### 5.3 完整排版（M7）
 
 - BiDi 算法
@@ -212,7 +214,7 @@ Vulkan、Godot 和 Direct2D 的回退文字路径也会把完整的 Unicode 标�
 
 ## 12. 字体清晰度约束
 
-系统 glyph rasterizer 在 Windows 使用 GDI `GGO_GRAY8_BITMAP` 生成 0 到 64 的灰度 coverage，并归一化到 0 到 255。Software、Vulkan 与 Direct2D fallback 路径共享该结果；Direct2D 主路径不再为每个 glyph 创建 A8 bitmap。
+系统字体和 `FontFace` 优先使用共享轮廓栅格器。旧版逐字绘制路径在缺少可读字体面时仍可向 Windows GDI 或 Android 请求平台字形。Direct2D 的彩色字形继续由 DirectWrite 绘制。
 
 已经抗锯齿的 coverage 不应在一对一显示时再次落在半像素位置，否则线性采样会把相邻 coverage 再平均一次，使笔画变软。为保持 Software/Vulkan 一致：
 

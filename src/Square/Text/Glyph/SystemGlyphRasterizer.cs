@@ -26,14 +26,14 @@ public sealed class RasterizedGlyph
     public required byte[] Coverage { get; init; }
 }
 
-/// <summary>系统字形光栅器；自定义字体使用 stb_truetype，系统字体优先使用平台原生光栅化。</summary>
+/// <summary>使用共享 OpenType 字形光栅器，必要时查询平台字体回退。</summary>
 public sealed partial class SystemGlyphRasterizer
 {
     internal static SystemGlyphRasterizer Shared { get; } = new();
 
     private readonly Dictionary<GlyphKey, RasterizedGlyph?> _cache = [];
     private readonly object _cacheGate = new();
-    private readonly StbGlyphRasterizer _stbRasterizer;
+    private readonly ManagedGlyphRasterizer _managedRasterizer;
     private readonly bool _cacheGlyphs;
     private static Func<Font, char, RasterizedGlyph?>? _platformRasterizer;
     private static Func<Font, FontMetrics?>? _platformMetrics;
@@ -44,7 +44,7 @@ public sealed partial class SystemGlyphRasterizer
     public SystemGlyphRasterizer(bool cacheGlyphs = true)
     {
         _cacheGlyphs = cacheGlyphs;
-        _stbRasterizer = new StbGlyphRasterizer(cacheGlyphs);
+        _managedRasterizer = new ManagedGlyphRasterizer(cacheGlyphs: false);
     }
     /// <summary>注册平台原生字形栅格器；平台程序集加载时调用。</summary>
     public static void RegisterPlatformRasterizer(Func<Font, char, RasterizedGlyph?> rasterizer)
@@ -79,7 +79,7 @@ public sealed partial class SystemGlyphRasterizer
     }
 
     /// <summary>当前平台是否可用光栅化（Windows 或已加载字体）。</summary>
-    public bool IsAvailable => OperatingSystem.IsWindows() || _stbRasterizer.IsAvailable ||
+    public bool IsAvailable => OperatingSystem.IsWindows() || _managedRasterizer.IsAvailable ||
                                OperatingSystem.IsAndroid() && _platformRasterizer != null;
 
     /// <summary>清空字形缓存。</summary>
@@ -88,7 +88,6 @@ public sealed partial class SystemGlyphRasterizer
         lock (_cacheGate)
         {
             _cache.Clear();
-            _stbRasterizer.Clear();
         }
     }
 
@@ -119,7 +118,7 @@ public sealed partial class SystemGlyphRasterizer
                 FontCollection.Shared.IsCustomFamily(family)) return null;
 
             if (!OperatingSystem.IsWindows())
-                return _stbRasterizer.Rasterize(font, rune, allowSystemFallback: true);
+                return _managedRasterizer.Rasterize(font, rune, allowSystemFallback: true);
 
             var scriptFamily = rune.Value switch
             {
@@ -152,17 +151,11 @@ public sealed partial class SystemGlyphRasterizer
         if (_cacheGlyphs && _cache.TryGetValue(key, out var cached)) return cached;
 
         var face = family == font.Family ? font : new Font(family, font.Size, font.Weight, font.Style);
-        RasterizedGlyph? glyph;
-        if (FontCollection.Shared.IsCustomFamily(family) || !OperatingSystem.IsWindows())
+        var glyph = _managedRasterizer.Rasterize(face, rune, allowSystemFallback: false);
+        if (glyph == null && !FontCollection.Shared.IsCustomFamily(family))
         {
-            glyph = OperatingSystem.IsAndroid() && rune.IsBmp && !FontCollection.Shared.IsCustomFamily(family)
-                ? _platformRasterizer?.Invoke(face, (char)rune.Value)
-                : null;
-            glyph ??= _stbRasterizer.Rasterize(face, rune, allowSystemFallback: false);
-        }
-        else
-        {
-            glyph = RasterizeWin32(face, rune);
+            if (OperatingSystem.IsWindows()) glyph = RasterizeWin32(face, rune);
+            else if (OperatingSystem.IsAndroid() && rune.IsBmp) glyph = _platformRasterizer?.Invoke(face, (char)rune.Value);
         }
 
         if (_cacheGlyphs) _cache[key] = glyph;
@@ -668,7 +661,7 @@ internal sealed class SystemTextMetricsProvider(SystemGlyphRasterizer rasterizer
             return true;
         }
 
-        // 非 Windows：从解析到的系统字体条目读取真实度量（与 stb 光栅化一致）。
+        // 从解析到的系统字体条目读取共享度量。
         // 估算 fallback（0.8em ascent）比实际字形边界矮，会导致选区/行盒无法覆盖字形墨迹。
         var resolved = FontCollection.Shared.Resolve(font.Family, 'A', font.Weight, font.Style);
         if (resolved?.TryGetFontMetrics(font.Size, out metrics) == true)

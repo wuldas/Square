@@ -151,9 +151,10 @@ internal sealed class AndroidCanvasRenderContext : IRenderContext, IDpiResizable
             using var maskPaint = new AndroidPaint(AndroidPaintFlags.FilterBitmap) { Color = ToAndroidColor(solid.Color) };
             var y = paragraph.SnapOriginY(origin.Y, _dpiScale);
             var size = Math.Max(1, text.Font.Size) * _dpiScale;
+            var gammaBucket = GlyphMaskGamma.GetBucket(brush);
             foreach (var positioned in paragraph.Glyphs)
             {
-                var coverage = OpenTypeTextLayoutProvider.Shared.Rasterize(positioned.Face, positioned.Index, size);
+                var coverage = OpenTypeTextLayoutProvider.Shared.Rasterize(positioned.Face, positioned.Index, size, gammaBucket: gammaBucket);
                 if (coverage is not { Width: > 0, Height: > 0 }) continue;
                 var bitmap = GetGlyphMask(coverage);
                 var left = origin.X + positioned.Origin.X + coverage.OffsetX / _dpiScale;

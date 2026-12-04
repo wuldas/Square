@@ -92,10 +92,19 @@ public class Select : UIElement, IPopupElement, ITextSelectable
     {
         var value = string.IsNullOrEmpty(Value) ? Placeholder : Value;
         var color = string.IsNullOrEmpty(Value) ? Color.FromRgb(117, 117, 117) : Color.Black;
-        ControlDrawing.DrawText(ctx, this, value, GetTextOrigin(), color, 14f,
-            useStyledColor: !string.IsNullOrEmpty(Value));
-        if (!ControlDrawing.UsesWidgetAppearance(this))
-            return;
+        var usesWidgetAppearance = ControlDrawing.UsesWidgetAppearance(this);
+        if (usesWidgetAppearance)
+            ctx.PushClip(new Rect(Geometry.X, Geometry.Y, Math.Max(0, Geometry.Width - 20), Geometry.Height));
+        try
+        {
+            ControlDrawing.DrawText(ctx, this, value, GetTextOrigin(), color, 14f,
+                useStyledColor: !string.IsNullOrEmpty(Value));
+        }
+        finally
+        {
+            if (usesWidgetAppearance) ctx.PopClip();
+        }
+        if (!usesWidgetAppearance) return;
 
         var arrowY = Geometry.Y + Geometry.Height / 2f;
         var arrow = IsOpen

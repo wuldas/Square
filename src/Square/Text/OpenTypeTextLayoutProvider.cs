@@ -2,7 +2,6 @@ using System.Runtime.CompilerServices;
 using System.Text;
 using Square.Graphics;
 using Square.Text.Glyph;
-using StbTrueTypeSharp;
 
 namespace Square.Text;
 
@@ -17,7 +16,7 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
     private readonly ConditionalWeakTable<TextLayout, InstanceLayout> _largeLayouts = new();
     private readonly Queue<LayoutKey> _order = [];
     private readonly Dictionary<FontEntry, HarfBuzzSharp.Font> _shapers = [];
-    private readonly Dictionary<(FontEntry Face, ushort Index, float Size, float SubpixelX), RasterizedGlyph?> _coverage = [];
+    private readonly Dictionary<(FontEntry Face, ushort Index, float Size, float SubpixelX, byte? GammaBucket), RasterizedGlyph?> _coverage = [];
     private int _coverageBytes;
     private int _cachedCharacters;
     private int _fontGeneration = -1;
@@ -35,14 +34,16 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
         return new Point(pixelX, MathF.Floor(physicalOrigin.Y + 0.5f));
     }
 
-    internal RasterizedGlyph? Rasterize(FontEntry face, ushort index, float physicalSize, float subpixelX = 0)
+    internal RasterizedGlyph? Rasterize(FontEntry face, ushort index, float physicalSize, float subpixelX = 0,
+        byte? gammaBucket = null)
     {
         const int byteLimit = 4 * 1024 * 1024;
         lock (_gate)
         {
-            var key = (face, index, physicalSize, subpixelX);
+            var key = (face, index, physicalSize, subpixelX, gammaBucket);
             if (_coverage.TryGetValue(key, out var cached)) return cached;
-            var result = StbGlyphRasterizer.RasterizeGlyph(face, physicalSize, index, subpixelX);
+            var result = ManagedGlyphRasterizer.RasterizeGlyph(face, physicalSize, index, subpixelX);
+            if (result != null && gammaBucket is { } bucket) GlyphMaskGamma.Apply(result.Coverage, bucket);
             var bytes = result?.Coverage.Length ?? 0;
             if (bytes > byteLimit) return result;
             if (_coverage.Count >= 1024 || _coverageBytes > byteLimit - bytes)
@@ -178,27 +179,16 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
         foreach (var rune in grapheme.EnumerateRunes())
         {
             if (rune.Value is 0x200c or 0x200d or >= 0xfe00 and <= 0xfe0f or >= 0xe0100 and <= 0xe01ef) continue;
-            if (StbTrueType.stbtt_FindGlyphIndex(info, rune.Value) == 0) return false;
+            if (info.GetGlyph(rune.Value) == 0) return false;
         }
         return true;
     }
 
-    unsafe HarfBuzzSharp.Font? IShapingFontSource<FontEntry>.GetShaper(FontEntry face)
+    HarfBuzzSharp.Font? IShapingFontSource<FontEntry>.GetShaper(FontEntry face)
     {
         if (_shapers.TryGetValue(face, out var existing)) return existing;
-        if (face.GetData() is not { } bytes) return null;
-        HarfBuzzSharp.Font shaper;
-        fixed (byte* data = bytes)
-        {
-            // A cached font needs storage owned by HarfBuzz after the managed array is unpinned.
-            using var blob = new HarfBuzzSharp.Blob((IntPtr)data, bytes.Length, HarfBuzzSharp.MemoryMode.Duplicate);
-            using var nativeFace = new HarfBuzzSharp.Face(blob, face.GetFaceIndex(bytes));
-            face.HasColorGlyphs = nativeFace.HasPalettes || nativeFace.HasColorPng || nativeFace.HasColorSvg;
-            shaper = new HarfBuzzSharp.Font(nativeFace);
-        }
-        var scale = ShapedParagraph<FontEntry>.ShapingScale;
-        shaper.SetScale(scale, scale);
-        shaper.SetFunctionsOpenType();
+        if (face.AcquireFontInfo() is not { } info) return null;
+        var shaper = info.CreateFont(ShapedParagraph<FontEntry>.ShapingScale);
         if (_shapers.Count >= 32)
         {
             foreach (var old in _shapers.Values) old.Dispose();
@@ -208,19 +198,15 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
         return shaper;
     }
 
-    bool IShapingFontSource<FontEntry>.HasColorGlyphs(FontEntry face) => face.HasColorGlyphs;
+    bool IShapingFontSource<FontEntry>.HasColorGlyphs(FontEntry face) => face.AcquireFontInfo()?.HasColorGlyphs == true;
 
-    unsafe void IShapingFontSource<FontEntry>.GetGlyphBounds(FontEntry face, float size, ReadOnlySpan<ushort> glyphs,
+    void IShapingFontSource<FontEntry>.GetGlyphBounds(FontEntry face, float size, ReadOnlySpan<ushort> glyphs,
         Span<Rect> bounds)
     {
         var info = face.AcquireFontInfo()!;
-        var scale = StbTrueType.stbtt_ScaleForMappingEmToPixels(info, Math.Max(1, size));
+        size = Math.Max(1, size);
         for (var i = 0; i < glyphs.Length; i++)
-        {
-            int left, bottom, right, top;
-            if (StbTrueType.stbtt_GetGlyphBox(info, glyphs[i], &left, &bottom, &right, &top) != 0)
-                bounds[i] = new Rect(left * scale, -top * scale, (right - left) * scale, (top - bottom) * scale);
-        }
+            bounds[i] = info.GetBounds(glyphs[i], size);
     }
 
     private readonly record struct LayoutKey(string Text, string Family, float Size, FontWeight Weight, FontStyle Style,

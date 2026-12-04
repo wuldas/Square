@@ -9,7 +9,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="StbTrueTypeSharp" />
     <PackageReference Include="LibTessDotNet" />
     <PackageReference Include="HarfBuzzSharp" />
     <PackageReference Include="HarfBuzzSharp.NativeAssets.Linux" />
@@ -39,6 +38,8 @@
 
   <ItemGroup>
     <None Include="ThirdParty\Yoga\THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="licenses\Square.Yoga.txt" />
+    <None Update="ThirdParty\TrueType\*.txt;ThirdParty\TrueType\LICENSE.*" Pack="true"
+          PackagePath="licenses\TrueType\%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

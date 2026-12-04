@@ -3,6 +3,8 @@ render_mode unshaded, blend_premul_alpha;
 
 uniform int brush_kind = 0;
 uniform vec4 solid_color = vec4(1.0);
+uniform sampler2D glyph_gamma : filter_nearest, repeat_disable;
+uniform int glyph_gamma_bucket = -1;
 uniform vec2 gradient_start;
 uniform vec2 gradient_end;
 uniform vec2 gradient_center;
@@ -79,6 +81,10 @@ void fragment() {
         source = texture(TEXTURE, UV);
     } else if (brush_kind == 4) {
         float coverage = texture(TEXTURE, UV).a;
+        if (glyph_gamma_bucket >= 0) {
+            int coverage_index = int(coverage * 255.0 + 0.5);
+            coverage = texelFetch(glyph_gamma, ivec2(coverage_index, glyph_gamma_bucket), 0).r;
+        }
         source = vec4(solid_color.rgb, solid_color.a * coverage);
     }
 

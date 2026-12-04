@@ -718,12 +718,13 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
             var direct = _currentTransform.M12 == 0 && _currentTransform.M21 == 0 &&
                 _currentTransform.M11 == rasterScale && _currentTransform.M22 == rasterScale;
             var size = Math.Max(1, text.Font.Size) * rasterScale;
+            var gammaBucket = GlyphMaskGamma.GetBucket(brush);
             foreach (var positioned in paragraph.Glyphs)
             {
                 var pen = new Point(origin.X + positioned.Origin.X, y + positioned.Origin.Y);
                 var subpixelX = 0f;
                 var pixel = direct ? OpenTypeTextLayoutProvider.GetMaskPosition(TransformPoint(pen), out subpixelX) : default;
-                var glyph = OpenTypeTextLayoutProvider.Shared.Rasterize(positioned.Face, positioned.Index, size, subpixelX);
+                var glyph = OpenTypeTextLayoutProvider.Shared.Rasterize(positioned.Face, positioned.Index, size, subpixelX, gammaBucket);
                 if (glyph is not { Width: > 0, Height: > 0 }) continue;
                 if (direct) DrawSubpixelGlyph(glyph, pixel.X + glyph.OffsetX, (int)pixel.Y + glyph.OffsetY, sc.Color);
                 else DrawTransformedGlyph(glyph, pen, rasterScale, inverse, sc.Color);

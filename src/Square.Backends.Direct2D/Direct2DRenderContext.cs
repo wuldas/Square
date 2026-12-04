@@ -351,6 +351,9 @@ internal sealed unsafe class Direct2DRenderContext :
             if (paragraph != null)
             {
                 var y = paragraph.SnapOriginY(origin.Y, _dpiScale);
+                var pixelAligned = _currentTransform.M11 == 1f && _currentTransform.M22 == 1f &&
+                    _currentTransform.M12 == 0f && _currentTransform.M21 == 0f;
+                var gammaBucket = GlyphMaskGamma.GetBucket(brush);
                 var nextColor = 0;
                 for (var i = 0; i < paragraph.Glyphs.Count; i++)
                 {
@@ -373,8 +376,17 @@ internal sealed unsafe class Direct2DRenderContext :
                             continue;
                         }
                     }
-                    var glyph = GetOrCreateGlyph(text.Font, default, positioned.Face, positioned.Index);
-                    DrawGlyph(glyph, nativeBrush.Object, origin.X + positioned.Origin.X, y + positioned.Origin.Y, snap: false);
+                    var pen = new Point(origin.X + positioned.Origin.X, y + positioned.Origin.Y);
+                    var subpixelX = 0f;
+                    if (pixelAligned)
+                    {
+                        var translation = _currentTransform.Translation;
+                        var pixel = OpenTypeTextLayoutProvider.GetMaskPosition(
+                            new Point((pen.X + translation.X) * _dpiScale, (pen.Y + translation.Y) * _dpiScale), out subpixelX);
+                        pen = new Point(pixel.X / _dpiScale - translation.X, pixel.Y / _dpiScale - translation.Y);
+                    }
+                    var glyph = GetOrCreateGlyph(text.Font, default, positioned.Face, positioned.Index, gammaBucket, subpixelX);
+                    DrawGlyph(glyph, nativeBrush.Object, pen.X, pen.Y, snap: false);
                 }
             }
             else
@@ -578,7 +590,8 @@ internal sealed unsafe class Direct2DRenderContext :
             var destination = new D2D_RECT_F(left, top, left + glyph.Width, top + glyph.Height);
             var source = new D2D_RECT_F(0, 0, glyph.Width, glyph.Height);
             _targetNative!.FillOpacityMask(glyph.Bitmap!.Object, brush,
-                D2D1_OPACITY_MASK_CONTENT.D2D1_OPACITY_MASK_CONTENT_TEXT_NATURAL,
+                snap ? D2D1_OPACITY_MASK_CONTENT.D2D1_OPACITY_MASK_CONTENT_TEXT_NATURAL
+                    : D2D1_OPACITY_MASK_CONTENT.D2D1_OPACITY_MASK_CONTENT_GRAPHICS,
                 (IntPtr)(&destination), (IntPtr)(&source));
         }
         finally
@@ -1027,7 +1040,8 @@ internal sealed unsafe class Direct2DRenderContext :
         return cached;
     }
 
-    private CachedGlyph? GetOrCreateGlyph(Font font, Rune character, FontEntry? face = null, ushort glyphIndex = 0)
+    private CachedGlyph? GetOrCreateGlyph(Font font, Rune character, FontEntry? face = null, ushort glyphIndex = 0,
+        byte? gammaBucket = null, float subpixelX = 0)
     {
         var physicalSize = (face == null ? font.Size : Math.Max(1, font.Size)) * _dpiScale;
         var key = new GlyphCacheKey(
@@ -1037,14 +1051,14 @@ internal sealed unsafe class Direct2DRenderContext :
             font.Style,
             character,
             font.UseLiteralFamily, string.Join('\0', font.FallbackFamilies), Square.Text.FontManager.Instance.DefaultFallbackFamilies,
-            FontCollection.Shared.CustomGeneration, face, glyphIndex);
+            FontCollection.Shared.CustomGeneration, face, glyphIndex, gammaBucket, subpixelX);
         if (_glyphCache.TryGetValue(key, out var cached))
         {
             TouchGlyph(cached);
             return cached;
         }
         var rasterized = face == null ? _glyphRasterizer.Rasterize(font.WithSize(physicalSize), character)
-            : OpenTypeTextLayoutProvider.Shared.Rasterize(face, glyphIndex, physicalSize);
+            : OpenTypeTextLayoutProvider.Shared.Rasterize(face, glyphIndex, physicalSize, subpixelX, gammaBucket);
         if (rasterized == null) return null;
         if (rasterized.Width == 0 || rasterized.Height == 0)
         {
@@ -1413,7 +1427,9 @@ internal sealed unsafe class Direct2DRenderContext :
         IReadOnlyList<string> DefaultFallbackFamilies,
         int FontGeneration,
         FontEntry? Face,
-        ushort Index);
+        ushort Index,
+        byte? GammaBucket,
+        float SubpixelX);
 
     /// <summary>纯色画刷的完整浮点颜色；叶子透明度保留原始浮点alpha。</summary>
     private readonly record struct BrushColor(float R, float G, float B, float A);

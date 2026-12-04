@@ -465,13 +465,14 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
         {
             var baseline = paragraph.SnapOriginY(origin.Y, DpiScale);
             var useDirectMasks = IsDpiOnlyTransform();
+            var gammaBucket = GlyphMaskGamma.GetBucket(brush);
             foreach (var positioned in paragraph.Glyphs)
             {
                 var pen = new Point(origin.X + positioned.Origin.X, baseline + positioned.Origin.Y);
                 var subpixelX = 0f;
                 var pixel = useDirectMasks
                     ? OpenTypeTextLayoutProvider.GetMaskPosition(TransformPoint(pen), out subpixelX) : default;
-                if (GetOrRasterizeGlyph(text.Font, default, positioned.Face, positioned.Index, subpixelX) is not
+                if (GetOrRasterizeGlyph(text.Font, default, positioned.Face, positioned.Index, subpixelX, gammaBucket) is not
                     { AtlasW: > 0, AtlasH: > 0 } glyph) continue;
                 if (useDirectMasks) AddPixelAlignedTextQuad(glyph, pixel.X, pixel.Y, packed);
                 else AddTransformedTextQuad(glyph, pen.X, pen.Y, packed);
@@ -1066,7 +1067,7 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
 
     private readonly record struct GlyphCacheKey(string Family, float Size, float Dpi, FontWeight Weight, FontStyle Style,
         Rune Rune, int FontGeneration, bool UseLiteralFamily, string Fallbacks,
-        IReadOnlyList<string> DefaultFallbacks, FontEntry? Face, ushort Index, float SubpixelX);
+        IReadOnlyList<string> DefaultFallbacks, FontEntry? Face, ushort Index, float SubpixelX, byte? GammaBucket);
 
     private struct CachedGlyph
     {
@@ -1083,12 +1084,12 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
     }
 
     private CachedGlyph? GetOrRasterizeGlyph(Font font, Rune rune, FontEntry? face = null, ushort glyphIndex = 0,
-        float subpixelX = 0)
+        float subpixelX = 0, byte? gammaBucket = null)
     {
         var physicalSize = (face == null ? font.Size : Math.Max(1, font.Size)) * DpiScale;
         var key = new GlyphCacheKey(font.Family, physicalSize, DpiScale, font.Weight, font.Style, rune,
             FontCollection.Shared.CustomGeneration, font.UseLiteralFamily, string.Join('\0', font.FallbackFamilies),
-            FontManager.Instance.DefaultFallbackFamilies, face, glyphIndex, subpixelX);
+            FontManager.Instance.DefaultFallbackFamilies, face, glyphIndex, subpixelX, gammaBucket);
         if (_glyphCache.TryGetValue(key, out var cached))
         {
             if (cached.AtlasW > 0) _atlasPages[cached.Page].LastGlyphSubmission = _submittedFrames + 1;
@@ -1096,7 +1097,7 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
         }
 
         var rasterized = face == null ? _glyphRasterizer.Rasterize(font.WithSize(physicalSize), rune)
-            : OpenTypeTextLayoutProvider.Shared.Rasterize(face, glyphIndex, physicalSize, subpixelX);
+            : OpenTypeTextLayoutProvider.Shared.Rasterize(face, glyphIndex, physicalSize, subpixelX, gammaBucket);
         if (rasterized == null) return null;
 
         var glyph = new CachedGlyph

@@ -32,7 +32,7 @@ public static class AndroidFontPolicy
     {
         var rasterizer = new SystemGlyphRasterizer();
         var sans = FontManager.Instance.ResolveFamily("sans-serif");
-        var message = $"Android fonts: root={HasReadableSystemFontRoot}, stb={rasterizer.IsAvailable}, sans={sans}";
+        var message = $"Android fonts: root={HasReadableSystemFontRoot}, rasterizer={rasterizer.IsAvailable}, sans={sans}";
         global::Android.Util.Log.Warn("Square", message);
         System.Console.WriteLine("SQUARE_FONT " + message);
     }

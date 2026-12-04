@@ -148,7 +148,7 @@ public class FontFaceTests
         Assert.True(provider.TryGetFontMetrics(font, out var metrics));
         Assert.Equal(-28f, metrics.Ascent);
         Assert.Equal(4f, metrics.Descent);
-        var reference = Assert.IsType<RasterizedGlyph>(new StbGlyphRasterizer().Rasterize(font, '\ue669'));
+        var reference = Assert.IsType<RasterizedGlyph>(new ManagedGlyphRasterizer().Rasterize(font, '\ue669'));
         Assert.Equal(reference.Coverage, glyph.Coverage);
 
         // Replacing the same face must replace cached glyphs as well as metrics.
