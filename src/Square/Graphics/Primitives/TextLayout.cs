@@ -524,7 +524,7 @@ public static class TextWrapping
 
     // Keep the measured advances of all code points, but only break between text elements.
     // Backends with a shaper supply the actual glyph clusters to WrapClusters instead.
-    private static IReadOnlyList<TextWrapToken> GroupGraphemes(string text, IReadOnlyList<TextWrapToken> tokens)
+    internal static IReadOnlyList<TextWrapToken> GroupGraphemes(string text, IReadOnlyList<TextWrapToken> tokens)
     {
         var result = new List<TextWrapToken>(tokens.Count);
         var graphemeEnd = 0;
@@ -679,36 +679,10 @@ public static class TextWrapping
             }
 
             var availableWidth = lines.Count == 0 ? maxWidth - Math.Max(0, options.TextIndent) : maxWidth;
-            var width = 0f;
-            var lastBreak = -1;
-            var widthAtBreak = 0f;
-            var wrapped = false;
-            for (var index = lineStart; index < tokens.Count; index++)
-            {
-                if (index > lineStart &&
-                    (tokens[index - 1].IsWhitespace || CanBreakBetween(tokens[index - 1].Rune, tokens[index].Rune)))
-                {
-                    lastBreak = index;
-                    widthAtBreak = width;
-                }
-
-                var advance = tokens[index].Advance;
-                if (allowWrap && constrainWidth && index > lineStart && !(trimSpaces && tokens[index].IsWhitespace) &&
-                    width + advance > availableWidth + LayoutWidthEpsilon)
-                {
-                    var lineEnd = lastBreak > lineStart ? lastBreak : index;
-                    var lineWidth = lastBreak > lineStart ? widthAtBreak : width;
-                    AddLine(lineStart, lineEnd, lineWidth);
-                    lineStart = lineEnd;
-                    wrapped = true;
-                    break;
-                }
-                width += advance;
-            }
-
-            if (wrapped) continue;
-            AddLine(lineStart, tokens.Count, width);
-            break;
+            var (end, width) = FitLine(tokens, lineStart,
+                allowWrap && constrainWidth ? availableWidth : float.PositiveInfinity, trimSpaces);
+            AddLine(lineStart, end, width);
+            lineStart = end;
         }
 
         void AddLine(int start, int end, float width)
@@ -717,6 +691,27 @@ public static class TextWrapping
                 width -= tokens[--end].Advance;
             lines.Add(new TextLineRange(tokens[start].Start, tokens[end - 1].End, Math.Max(0, width)));
         }
+    }
+
+    internal static (int End, float Width) FitLine(IReadOnlyList<TextWrapToken> tokens, int start,
+        float availableWidth, bool trimSpaces = false)
+    {
+        var width = 0f;
+        var lastBreak = start;
+        var widthAtBreak = 0f;
+        for (var index = start; index < tokens.Count; index++)
+        {
+            if (index > start && (tokens[index - 1].IsWhitespace || CanBreakBetween(tokens[index - 1].Rune, tokens[index].Rune)))
+            {
+                lastBreak = index;
+                widthAtBreak = width;
+            }
+            var token = tokens[index];
+            if (index > start && !(trimSpaces && token.IsWhitespace) && width + token.Advance > availableWidth + LayoutWidthEpsilon)
+                return lastBreak > start ? (lastBreak, widthAtBreak) : (index, width);
+            width += token.Advance;
+        }
+        return (tokens.Count, width);
     }
 
     // CSS 可折叠空白不包含全角空格、NBSP 或其他 Unicode 排版空格。

@@ -9,6 +9,40 @@ namespace Square.UI.Tests;
 public class CssBlockFormattingTests
 {
     [Fact]
+    public void NarrowInlineWordUsesOneSetOfClusterAdvancesAcrossItsFragments()
+    {
+        var counter = new CountingTextProvider(new Square.Backends.RenderBackendFactory().TextLayoutProvider);
+        using var scope = TextLayoutProviderContext.Push(counter);
+        var root = new View();
+        root.Style.Set("display", "block");
+        var word = new Square.Controls.Text { TextContent = new string('a', 1024) };
+        word.Style.Set("display", "inline");
+        root.Children.Add(word);
+        Layout(root, 80, 140);
+
+        Assert.True(ElementLayoutStore.TryGet(word, out var layout));
+        var fragments = Assert.IsAssignableFrom<IReadOnlyList<TextLayoutFragment>>(layout.CssTextFragments);
+        Assert.True(fragments.Count > 20);
+        Assert.Equal(word.TextContent, string.Concat(fragments.Select(fragment => fragment.Text)));
+        Assert.InRange(counter.RequestedCharacters, 1024, 1024 * 12);
+    }
+
+    private sealed class CountingTextProvider(ITextLayoutProvider inner) : ITextLayoutProvider
+    {
+        public int RequestedCharacters { get; private set; }
+
+        public bool TryCreateLayout(TextLayout layout, out ITextLayoutSnapshot? snapshot)
+        {
+            RequestedCharacters += layout.Text.Length;
+            return inner.TryCreateLayout(layout, out snapshot);
+        }
+
+        public bool TryGetFontMetrics(Font font, out FontMetrics metrics) => inner.TryGetFontMetrics(font, out metrics);
+        public bool TryGetGlyphMetrics(Font font, System.Text.Rune rune, out GlyphMetrics metrics) =>
+            inner.TryGetGlyphMetrics(font, rune, out metrics);
+    }
+
+    [Fact]
     public void ContentBoxWidthAndAutoMarginsCenterBlock()
     {
         var root = new View();

@@ -380,7 +380,7 @@ Compatibility renderer 不支持 2D MSAA 时 Godot 会报告引擎 warning；后
 
 ### 9.3 Godot 支持边界
 
-- 文字 rasterizer 当前只接受 BMP `char` 且为单色 coverage。非 BMP 原字符明确显示 U+FFFD replacement glyph；彩色 emoji/彩色字体不在此后端能力内，不宣称原字形支持。
+- 文字栅格器按 Unicode 标量查找字形，包括补充平面字符。可用轮廓以单色 coverage 绘制，缺字时使用占位字形。彩色字体和 emoji 整形仍取决于文字后端能力。
 - 输入使用 `_GuiInput(InputEvent)`，Unicode 提交来自 `InputEventKey.Unicode`；Backspace、方向键、Ctrl/Meta 快捷键、AltGr、滚轮和 canceled/focus-exit 清理复用 Square 现有事件模型。
 - `Square.Godot.slnx` 包含核心、编译器、Godot backend/platform、示例和平台测试；可运行示例位于 `samples/Square.Sample.Godot`，不依赖外部图片或桌面平台程序集。
 

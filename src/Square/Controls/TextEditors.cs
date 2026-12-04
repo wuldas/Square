@@ -1134,6 +1134,7 @@ public abstract class TextEditorBase : UIElement, ITextEditor, ITextInputClient
     private int PreviousCaretStop(string text, int index)
     {
         if (index <= 0) return 0;
+        if (text[index - 1] == '\n') return index - 1;
         if (TryGetEditorSnapshot(text, out var snapshot))
             return snapshot.Lines.SelectMany(line => line.Clusters)
                 .SelectMany(cluster => new[] { cluster.StartOffset, cluster.EndOffset })
@@ -1147,6 +1148,7 @@ public abstract class TextEditorBase : UIElement, ITextEditor, ITextInputClient
     private int NextCaretStop(string text, int index)
     {
         if (index >= text.Length) return text.Length;
+        if (text[index] == '\n') return index + 1;
         if (TryGetEditorSnapshot(text, out var snapshot))
             return snapshot.Lines.SelectMany(line => line.Clusters)
                 .SelectMany(cluster => new[] { cluster.StartOffset, cluster.EndOffset })

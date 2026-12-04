@@ -19,6 +19,42 @@ public sealed class RealDirect2DConformanceTests
     [Fact]
     [Trait("Category", "RealDirect2D")]
     [SupportedOSPlatform("windows6.1")]
+    public void ShapedColorGlyphKeepsItsDirectWritePalette()
+    {
+#if PLATFORM_WIN32
+        if (Environment.GetEnvironmentVariable("SQUARE_RUN_REAL_DIRECT2D_CONFORMANCE") != "1" ||
+            !OperatingSystem.IsWindowsVersionAtLeast(10)) return;
+        var factory = new Direct2DBackendFactory();
+        RenderBackendRegistry.Register(factory);
+        using var host = new Win32PlatformFactory().CreateHost(new PlatformHostCreateInfo
+        {
+            Title = "Square color glyph", Width = 168, Height = 100, RenderBackend = "Direct2D",
+            TitleStyle = TitleStyle.Hidden, BorderStyle = BorderStyle.None
+        });
+        host.Show();
+        MakeWindowVisible(host);
+        using var context = host.CreateRenderContext();
+        var layout = new TextLayout("💚", new Font("Segoe UI Emoji", 48));
+        var expected = GreenPixels(DirectWriteTextLayoutProvider.Shared);
+        Assert.True(expected > 100);
+        Assert.InRange(GreenPixels(factory.TextLayoutProvider), expected * 0.9, expected * 1.1);
+
+        int GreenPixels(ITextLayoutProvider provider)
+        {
+            using var scope = TextLayoutProviderContext.Push(provider);
+            context.Clear(Color.White);
+            context.DrawText(layout, new Point(8, 4), Brush.FromColor(Color.Black));
+            context.Present();
+            AllowComposition();
+            using var capture = Capture(host);
+            return CountPixels(capture, static pixel => pixel[1] > Math.Max(pixel[0], pixel[2]) + 30);
+        }
+#endif
+    }
+
+    [Fact]
+    [Trait("Category", "RealDirect2D")]
+    [SupportedOSPlatform("windows6.1")]
     public void WindowedContextPresentsActualDirect2DPixels()
     {
         if (!string.Equals(

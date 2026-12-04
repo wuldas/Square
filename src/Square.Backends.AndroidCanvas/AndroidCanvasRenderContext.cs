@@ -23,6 +23,8 @@ using SquarePath = Square.Graphics.PathGeometry;
 using SquareRect = Square.Graphics.Rect;
 using SquareFontStyle = Square.Graphics.FontStyle;
 using Square.Graphics;
+using Square.Text;
+using Square.Text.Glyph;
 using SquareFontWeight = Square.Graphics.FontWeight;
 
 namespace Square.Backends.AndroidCanvas;
@@ -38,6 +40,7 @@ public interface IAndroidCanvasRenderContext
 internal sealed class AndroidCanvasRenderContext : IRenderContext, IDpiResizableRenderContext, IAndroidCanvasRenderContext
 {
     private readonly Dictionary<SquareBitmap, CachedBitmap> _imageCache = [];
+    private readonly Dictionary<RasterizedGlyph, AndroidBitmap> _glyphMasks = [];
     private AndroidGraphicsCanvas? _recordingCanvas;
     private AndroidPicture? _picture;
     private Size _canvasSize;
@@ -143,10 +146,29 @@ internal sealed class AndroidCanvasRenderContext : IRenderContext, IDpiResizable
     {
         EnsureRecording();
         if (string.IsNullOrEmpty(text.Text) || brush is not SolidColorBrush solid) return;
+        if (OpenTypeTextLayoutProvider.GetParagraph(text) is { } paragraph)
+        {
+            using var maskPaint = new AndroidPaint(AndroidPaintFlags.FilterBitmap) { Color = ToAndroidColor(solid.Color) };
+            var y = paragraph.SnapOriginY(origin.Y, _dpiScale);
+            var size = Math.Max(1, text.Font.Size) * _dpiScale;
+            foreach (var positioned in paragraph.Glyphs)
+            {
+                var coverage = OpenTypeTextLayoutProvider.Shared.Rasterize(positioned.Face, positioned.Index, size);
+                if (coverage is not { Width: > 0, Height: > 0 }) continue;
+                var bitmap = GetGlyphMask(coverage);
+                var left = origin.X + positioned.Origin.X + coverage.OffsetX / _dpiScale;
+                var top = y + positioned.Origin.Y + coverage.OffsetY / _dpiScale;
+                using var bounds = new AndroidRectF(left, top,
+                    left + coverage.Width / _dpiScale, top + coverage.Height / _dpiScale);
+                _recordingCanvas!.DrawBitmap(bitmap, null, bounds, maskPaint);
+            }
+            foreach (var decoration in text.GetDecorationRects(origin))
+                _recordingCanvas!.DrawRect(decoration.Left, decoration.Top, decoration.Right, decoration.Bottom, maskPaint);
+            return;
+        }
 
         using var paint = CreateTextPaint(text.Font, solid.Color);
-        var lines = TextWrapping.Wrap(text.Text, text.MaxSize.Width, (_, rune) =>
-            TextLayout.MeasureRuneAdvance(rune, text.Font), text.WrappingOptions);
+        var lines = text.GetVisualLines();
         var lineHeight = TextMetrics.GetLineHeight(text.Font, text.LineHeight);
         var baselineOffset = TextMetrics.GetBaselineOffset(text.Font, lineHeight);
         for (var lineIndex = 0; lineIndex < lines.Count; lineIndex++)
@@ -155,7 +177,7 @@ internal sealed class AndroidCanvasRenderContext : IRenderContext, IDpiResizable
             var indent = text.GetLineIndent(lineIndex);
             var x = origin.X + indent + GetTextAlignmentOffset(text, line.Width + indent);
             var baseline = origin.Y + lineIndex * lineHeight + baselineOffset;
-            foreach (var visualRune in text.EnumerateVisualRunes(line))
+            foreach (var visualRune in line.Runes)
             {
                 _recordingCanvas!.DrawText(visualRune.Glyph.ToString(), x, baseline, paint);
                 x += visualRune.Advance;
@@ -255,7 +277,41 @@ internal sealed class AndroidCanvasRenderContext : IRenderContext, IDpiResizable
         _picture?.Dispose();
         _picture = null;
         foreach (var cached in _imageCache.Values) cached.Bitmap.Dispose();
+        ClearGlyphMasks();
         _imageCache.Clear();
+    }
+
+    private AndroidBitmap GetGlyphMask(RasterizedGlyph glyph)
+    {
+        if (_glyphMasks.TryGetValue(glyph, out var cached)) return cached;
+        if (_glyphMasks.Count >= 512) ClearGlyphMasks();
+        var bitmap = AndroidBitmap.CreateBitmap(glyph.Width, glyph.Height, AndroidBitmap.Config.Alpha8!);
+        try
+        {
+            var coverage = glyph.Coverage;
+            if (bitmap.RowBytes != glyph.Stride)
+            {
+                coverage = new byte[checked(bitmap.RowBytes * glyph.Height)];
+                for (var row = 0; row < glyph.Height; row++)
+                    glyph.Coverage.AsSpan(row * glyph.Stride, glyph.Width).CopyTo(coverage.AsSpan(row * bitmap.RowBytes));
+            }
+            using var pixels = global::Java.Nio.ByteBuffer.Wrap(coverage)!;
+            bitmap.CopyPixelsFromBuffer(pixels);
+            bitmap.Density = 0;
+            _glyphMasks.Add(glyph, bitmap);
+            return bitmap;
+        }
+        catch
+        {
+            bitmap.Dispose();
+            throw;
+        }
+    }
+
+    private void ClearGlyphMasks()
+    {
+        foreach (var bitmap in _glyphMasks.Values) bitmap.Dispose();
+        _glyphMasks.Clear();
     }
 
     private void EnsureRecording()
@@ -516,9 +572,10 @@ public static class AndroidCanvasRegistration
     public static void Register() => RenderBackendRegistry.Register(new AndroidCanvasBackendFactory());
 }
 
-internal sealed class AndroidCanvasBackendFactory : IRenderBackendFactory
+internal sealed class AndroidCanvasBackendFactory : IRenderBackendFactory, ITextLayoutProviderSource
 {
     public string Name => "AndroidCanvas";
+    public ITextLayoutProvider TextLayoutProvider => OpenTypeTextLayoutProvider.Shared;
 
     public IRenderContext CreateContext(RenderContextCreateInfo info)
     {

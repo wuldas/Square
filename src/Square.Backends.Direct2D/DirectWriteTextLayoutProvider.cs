@@ -79,7 +79,8 @@ internal sealed unsafe class DirectWriteTextLayoutProvider : ITextLayoutProvider
         TextLayout layout,
         ID2D1RenderTarget target,
         Point origin,
-        ID2D1Brush brush)
+        ID2D1Brush brush,
+        bool atBaseline = false)
     {
         if (!CanHandle(layout)) return false;
         lock (_gate)
@@ -99,7 +100,8 @@ internal sealed unsafe class DirectWriteTextLayoutProvider : ITextLayoutProvider
                 var options = OperatingSystem.IsWindowsVersionAtLeast(6, 3)
                     ? D2D1_DRAW_TEXT_OPTIONS.D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT
                     : D2D1_DRAW_TEXT_OPTIONS.D2D1_DRAW_TEXT_OPTIONS_NONE;
-                target.DrawTextLayout(new D2D_POINT_2F(origin.X, origin.Y), entry.Layout, brush, options);
+                var y = atBaseline ? origin.Y - entry.Snapshot.Lines[0].Baseline : origin.Y;
+                target.DrawTextLayout(new D2D_POINT_2F(origin.X, y), entry.Layout, brush, options);
                 return true;
             }
             finally

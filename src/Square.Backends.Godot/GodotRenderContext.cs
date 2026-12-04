@@ -5,6 +5,7 @@ using System.Text;
 using Godot;
 using Square.Graphics;
 using Square.Rendering.Tessellation;
+using Square.Text;
 using Square.Text.Glyph;
 using GColor = Godot.Color;
 using GImage = Godot.Image;
@@ -329,41 +330,42 @@ public sealed class GodotRenderContext : IRenderContext, IDpiResizableRenderCont
         EnsureNotDisposed();
         ArgumentNullException.ThrowIfNull(text);
         var paint = CreatePaint(brush);
-        var lineHeight = TextMetrics.GetLineHeight(text.Font, text.LineHeight);
-        var baseline = TextMetrics.GetBaselineOffset(text.Font, lineHeight);
-        var lines = TextWrapping.Wrap(
-            text.Text,
-            text.MaxSize.Width,
-            (_, rune) => TextLayout.MeasureRuneAdvance(rune, text.Font),
-            text.WrappingOptions);
-
-        for (var lineIndex = 0; lineIndex < lines.Count; lineIndex++)
+        if (OpenTypeTextLayoutProvider.GetParagraph(text) is { } paragraph)
         {
-            var line = lines[lineIndex];
-            var x = text.GetLineOriginX(origin.X, lineIndex, line.Width);
-            var y = origin.Y + lineIndex * lineHeight + baseline;
-            foreach (var visualRune in text.EnumerateVisualRunes(line))
+            var y = paragraph.SnapOriginY(origin.Y, _dpiScale);
+            foreach (var positioned in paragraph.Glyphs)
             {
-                var character = visualRune.Rune.Value <= char.MaxValue
-                    ? (char)visualRune.Rune.Value
-                    : '\uFFFD';
-                var glyph = GetGlyph(text.Font, character);
-                if (glyph.Width > 0 && glyph.Height > 0)
+                var glyph = GetGlyph(text.Font, default, positioned.Face, positioned.Index);
+                PaintGlyph(glyph, origin.X + positioned.Origin.X, y + positioned.Origin.Y);
+            }
+        }
+        else
+        {
+            var lineHeight = TextMetrics.GetLineHeight(text.Font, text.LineHeight);
+            var baseline = TextMetrics.GetBaselineOffset(text.Font, lineHeight);
+            var lines = text.GetPortableVisualLines();
+            for (var lineIndex = 0; lineIndex < lines.Count; lineIndex++)
+            {
+                var line = lines[lineIndex];
+                var x = text.GetLineOriginX(origin.X, lineIndex, line.Width);
+                var y = origin.Y + lineIndex * lineHeight + baseline;
+                foreach (var visualRune in line.Runes)
                 {
-                    var glyphPaint = paint with { Kind = PaintKind.Glyph, Texture = _glyphAtlasTexture };
-                    var rect = new Rect(
-                        x + glyph.OffsetX,
-                        y + glyph.OffsetY,
-                        glyph.Width,
-                        glyph.Height);
-                    AddGlyphQuad(rect, glyph, glyphPaint);
+                    PaintGlyph(GetGlyph(text.Font, visualRune.Glyph), x, y);
+                    x += visualRune.Advance;
                 }
-                x += visualRune.Advance;
             }
         }
 
         foreach (var decoration in text.GetDecorationRects(origin))
             AddTriangles(CreateQuad(decoration), paint);
+
+        void PaintGlyph(GlyphRecord glyph, float x, float y)
+        {
+            if (glyph.Width <= 0 || glyph.Height <= 0) return;
+            var glyphPaint = paint with { Kind = PaintKind.Glyph };
+            AddGlyphQuad(new Rect(x + glyph.OffsetX, y + glyph.OffsetY, glyph.Width, glyph.Height), glyph, glyphPaint);
+        }
     }
 
     /// <inheritdoc />
@@ -451,6 +453,7 @@ public sealed class GodotRenderContext : IRenderContext, IDpiResizableRenderCont
         var nextGradientTextures = new List<GRid>();
         try
         {
+            EnsureGlyphAtlasTexture();
             RenderingServer.CanvasItemClear(_rootItem);
             if (_rootCommands.HasClearColor)
             {
@@ -995,7 +998,7 @@ public sealed class GodotRenderContext : IRenderContext, IDpiResizableRenderCont
         return GImage.CreateFromData(bitmap.Width, bitmap.Height, false, GImage.Format.Rgba8, rgba);
     }
 
-    private GlyphRecord GetGlyph(SFont font, char character)
+    private GlyphRecord GetGlyph(SFont font, Rune rune, FontEntry? face = null, ushort glyphIndex = 0)
     {
         var generation = FontCollection.Shared.CustomGeneration;
         if (_glyphGeneration != generation || MathF.Abs(_glyphDpi - _dpiScale) > 0.0001f)
@@ -1010,11 +1013,15 @@ public sealed class GodotRenderContext : IRenderContext, IDpiResizableRenderCont
             _glyphAtlasDirty = true;
         }
 
-        var physicalFont = font.WithSize(font.Size * _dpiScale);
-        var key = new GlyphKey(physicalFont.Family, physicalFont.Size, (int)physicalFont.Weight, (int)physicalFont.Style, character, generation);
+        var key = new GlyphKey(font.Family, font.Size, font.Weight, font.Style, rune,
+            font.UseLiteralFamily, string.Join('\0', font.FallbackFamilies), FontManager.Instance.DefaultFallbackFamilies,
+            face, glyphIndex);
         if (_glyphs.TryGetValue(key, out var existing)) return existing;
 
-        var rasterized = _glyphRasterizer.Rasterize(physicalFont, character) ?? CreateFallbackGlyph(physicalFont.Size);
+        var physicalSize = (face == null ? font.Size : Math.Max(1, font.Size)) * _dpiScale;
+        var rasterized = face == null ? _glyphRasterizer.Rasterize(font.WithSize(physicalSize), rune)
+            : OpenTypeTextLayoutProvider.Shared.Rasterize(face, glyphIndex, physicalSize);
+        rasterized ??= CreateFallbackGlyph(physicalSize);
         var record = new GlyphRecord
         {
             OffsetX = rasterized.OffsetX / _dpiScale,
@@ -1047,14 +1054,13 @@ public sealed class GodotRenderContext : IRenderContext, IDpiResizableRenderCont
             _glyphAtlasDirty = true;
         }
         _glyphs[key] = record;
-        EnsureGlyphAtlasTexture();
         return record;
     }
 
     private void EnsureGlyphAtlasTexture()
     {
         if (!_glyphAtlasDirty) return;
-        var image = GImage.CreateFromData(
+        using var image = GImage.CreateFromData(
             GlyphAtlasWidth,
             GlyphAtlasHeight,
             false,
@@ -1487,13 +1493,12 @@ public sealed class GodotRenderContext : IRenderContext, IDpiResizableRenderCont
         GradientSpreadMethod Spread,
         SBitmap? Bitmap,
         Rect Source,
-        GRid Texture,
         Matrix3x2 Transform)
     {
-        public static Paint ForSolid(SColor color) => new(PaintKind.Solid, color, default, default, default, 0, null, 0, null, default, default, Matrix3x2.Identity);
-        public static Paint ForLinear(LinearGradientBrush brush) => new(PaintKind.Linear, SColor.White, brush.Start, brush.End, default, 0, Snapshot(brush.Stops), brush.SpreadMethod, null, default, default, Matrix3x2.Identity);
-        public static Paint ForRadial(RadialGradientBrush brush) => new(PaintKind.Radial, SColor.White, default, default, brush.Center, brush.Radius, Snapshot(brush.Stops), brush.SpreadMethod, null, default, default, Matrix3x2.Identity);
-        public static Paint ForImage(SBitmap bitmap, Rect source) => new(PaintKind.Image, SColor.White, default, default, default, 0, null, 0, bitmap, source, default, Matrix3x2.Identity);
+        public static Paint ForSolid(SColor color) => new(PaintKind.Solid, color, default, default, default, 0, null, 0, null, default, Matrix3x2.Identity);
+        public static Paint ForLinear(LinearGradientBrush brush) => new(PaintKind.Linear, SColor.White, brush.Start, brush.End, default, 0, Snapshot(brush.Stops), brush.SpreadMethod, null, default, Matrix3x2.Identity);
+        public static Paint ForRadial(RadialGradientBrush brush) => new(PaintKind.Radial, SColor.White, default, default, brush.Center, brush.Radius, Snapshot(brush.Stops), brush.SpreadMethod, null, default, Matrix3x2.Identity);
+        public static Paint ForImage(SBitmap bitmap, Rect source) => new(PaintKind.Image, SColor.White, default, default, default, 0, null, 0, bitmap, source, Matrix3x2.Identity);
         private static GradientStopSnapshot[] Snapshot(IReadOnlyList<GradientStop> stops) =>
             stops.OrderBy(stop => stop.Offset).Select(stop => new GradientStopSnapshot(stop.Offset, stop.Color)).ToArray();
     }
@@ -1501,7 +1506,8 @@ public sealed class GodotRenderContext : IRenderContext, IDpiResizableRenderCont
     private readonly record struct GradientStopSnapshot(float Offset, SColor Color);
     private readonly record struct ImageCache(GRid Texture, int Width, int Height, long Version);
     private sealed record GradientCache(GRid Texture);
-    private readonly record struct GlyphKey(string Family, float Size, int Weight, int Style, char Character, int Generation);
+    private readonly record struct GlyphKey(string Family, float Size, FontWeight Weight, FontStyle Style, Rune Rune,
+        bool UseLiteralFamily, string Fallbacks, IReadOnlyList<string> DefaultFallbacks, FontEntry? Face, ushort Index);
 
     private struct GlyphRecord
     {

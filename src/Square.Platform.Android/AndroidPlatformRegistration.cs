@@ -14,7 +14,9 @@ public static class AndroidPlatformRegistration
     {
         var factory = new AndroidPlatformFactory(activity);
         AndroidCanvasRegistration.Register();
+#if BACKEND_ANDROID_SKIA
         AndroidSkiaRegistration.Register();
+#endif
         VulkanRegistration.Register();
         return factory;
     }

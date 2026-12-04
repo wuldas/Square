@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 using Square.Controls;
 using Square.Graphics;
@@ -376,6 +375,7 @@ public sealed partial class LayoutEngine
         var y = startY;
         var index = 0;
         var lineIndex = 0;
+        InlineTextWrapper? wrappedText = null;
         while (index < pieces.Count)
         {
             var lineHeightHint = pieces[index].Height;
@@ -405,19 +405,16 @@ public sealed partial class LayoutEngine
                     break;
                 if (line.Count > 0 && used + piece.Width > right - left)
                     break;
-                if (line.Count == 0 && piece.Width > right - left && piece.Text != null && piece.AllowWrap)
+                if (wrappedText != null || (line.Count == 0 && piece.Width > right - left && piece.Text is { Length: > 1 } && piece.AllowWrap))
                 {
-                    var split = SplitTextPiece(piece, right - left);
-                    piece = split.Head;
-                    if (string.IsNullOrEmpty(split.Tail.Text)) index++;
-                    else pieces[index] = split.Tail;
-                }
-                else
-                {
-                    index++;
+                    wrappedText ??= new InlineTextWrapper(piece);
+                    piece = wrappedText.TakeLine(right - left);
                 }
                 line.Add(piece);
                 used += piece.Width;
+                if (wrappedText is { Complete: false }) break;
+                wrappedText = null;
+                index++;
             }
 
             if (line.Count == 0) continue;
@@ -797,48 +794,57 @@ public sealed partial class LayoutEngine
             box.MarginLeft, box.MarginTop, box.MarginRight, box.MarginBottom, false, false, true, true);
     }
 
-    private CssTextSplit SplitTextPiece(CssInlinePiece piece, float availableWidth)
+    private sealed class InlineTextWrapper
     {
-        var text = piece.Element as ControlText;
-        if (piece.Text == null || (text == null && piece.SourceNode == null) || piece.Text.Length <= 1)
-            return new CssTextSplit(piece, piece with { Text = "", Width = 0 });
-        var font = text != null
-            ? ControlDrawing.ResolveFont(text, text.FontSize)
-            : ControlDrawing.ResolveFont(piece.Element, HTMLElement.HtmlTextDefaultFontSize);
-        var letterSpacing = ControlDrawing.ResolveTextLength(piece.Element, "letter-spacing", font.Size);
-        var wordSpacing = ControlDrawing.ResolveTextLength(piece.Element, "word-spacing", font.Size);
-        var layout = new TextLayout(piece.Text, font)
+        private readonly CssInlinePiece _piece;
+        private readonly Font _font;
+        private readonly float _letterSpacing;
+        private readonly float _wordSpacing;
+        private readonly IReadOnlyList<TextWrapToken> _clusters;
+        private int _next;
+        private int _offset;
+
+        internal InlineTextWrapper(CssInlinePiece piece)
         {
-            WhiteSpace = TextWhiteSpaceMode.PreWrap,
-            MaxSize = new Size(availableWidth, float.MaxValue),
-            LetterSpacing = letterSpacing,
-            WordSpacing = wordSpacing
-        };
-        var offset = layout.TryGetAuthoritativeSnapshot(out var snapshot) && snapshot.Lines.Count > 0
-            ? snapshot.Lines[0].EndOffset
-            : TextWrapping.Wrap(piece.Text, availableWidth, (_, rune) => TextLayout.MeasureRuneAdvance(rune, font),
-                layout.WrappingOptions)[0].EndOffset;
-        // A backend can return an empty first line when even the first cluster overflows.
-        if (offset == 0) offset = StringInfo.GetNextTextElementLength(piece.Text);
-        var headText = piece.Text[..offset];
-        var tailText = piece.Text[offset..];
-        var headLength = SourceLengthUpTo(piece, offset);
-        var head = piece with
+            _piece = piece;
+            _font = ControlDrawing.ResolveFont(piece.Element,
+                piece.Element is ControlText text ? text.FontSize : HTMLElement.HtmlTextDefaultFontSize);
+            _letterSpacing = ControlDrawing.ResolveTextLength(piece.Element, "letter-spacing", _font.Size);
+            _wordSpacing = ControlDrawing.ResolveTextLength(piece.Element, "word-spacing", _font.Size);
+            var layout = new TextLayout(piece.Text!, _font)
+                { WhiteSpace = TextWhiteSpaceMode.Pre, LetterSpacing = _letterSpacing, WordSpacing = _wordSpacing };
+            if (layout.TryGetAuthoritativeSnapshot(out var snapshot))
+            {
+                _clusters = snapshot.Lines.SelectMany(line => line.Clusters).OrderBy(c => c.StartOffset)
+                    .Select(c => new TextWrapToken(c.StartOffset, c.EndOffset, c.Rune, c.Bounds.Width,
+                        TextWrapping.IsCollapsibleWhitespace(c.Rune.Value), false)).ToArray();
+            }
+            else
+            {
+                var tokens = TextWrapping.CreateTokens(layout.Text, layout.WrappingOptions,
+                    (_, rune) => TextLayout.MeasureRuneAdvance(rune, _font));
+                _clusters = TextWrapping.GroupGraphemes(layout.Text, tokens);
+            }
+        }
+
+        internal bool Complete => _next == _clusters.Count;
+
+        internal CssInlinePiece TakeLine(float width)
         {
-            Text = headText,
-            Width = ControlDrawing.MeasureRenderedTextWidth(headText, font, letterSpacing, wordSpacing),
-            SourceCharOffsets = SliceSourceOffsets(piece.SourceCharOffsets, 0, offset),
-            SourceLength = headLength
-        };
-        var tail = piece with
-        {
-            Text = tailText,
-            Width = ControlDrawing.MeasureRenderedTextWidth(tailText, font, letterSpacing, wordSpacing),
-            SourceOffset = piece.SourceOffset + headLength,
-            SourceCharOffsets = SliceSourceOffsets(piece.SourceCharOffsets, offset, piece.Text.Length),
-            SourceLength = Math.Max(0, piece.SourceLength - headLength)
-        };
-        return new CssTextSplit(head, tail);
+            var start = _offset;
+            (_next, _) = TextWrapping.FitLine(_clusters, _next, width);
+            _offset = Complete ? _piece.Text!.Length : _clusters[_next - 1].End;
+            var fragment = _piece.Text![start.._offset];
+            var sourceStart = SourceLengthUpTo(_piece, start);
+            return _piece with
+            {
+                Text = fragment,
+                Width = ControlDrawing.MeasureRenderedTextWidth(fragment, _font, _letterSpacing, _wordSpacing),
+                SourceOffset = _piece.SourceOffset + sourceStart,
+                SourceLength = Math.Max(0, SourceLengthUpTo(_piece, _offset) - sourceStart),
+                SourceCharOffsets = SliceSourceOffsets(_piece.SourceCharOffsets, start, _offset)
+            };
+        }
     }
 
     /// <summary>UTF-16 source units consumed by the first <paramref name="charOffset"/> characters of a piece.</summary>
@@ -1206,7 +1212,6 @@ public sealed partial class LayoutEngine
         public float Right => Left + Width;
         public float Bottom => Top + Height;
     }
-    private readonly record struct CssTextSplit(CssInlinePiece Head, CssInlinePiece Tail);
     private readonly record struct CssInlinePiece(Element Element, string? Text, float Width, float Height, float Baseline,
         float MarginLeft, float MarginTop, float MarginRight, float MarginBottom, bool IsCollapsibleSpace, bool ForceBreak,
         bool PreserveWhitespace, bool AllowWrap, List<Element>? InlineAncestors = null,

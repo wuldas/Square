@@ -6,6 +6,7 @@ using System.Text;
 using Silk.NET.Vulkan;
 using Square.Graphics;
 using Square.Rendering.Tessellation;
+using Square.Text;
 using Square.Text.Glyph;
 using Image = Square.Graphics.Image;
 using Buffer = Silk.NET.Vulkan.Buffer;
@@ -27,7 +28,8 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
     private ulong _completedFrames;
     private VulkanPipeline _pipeline => _frames[_activeFrame].Pipeline;
     private VulkanBatchRenderer _batchRenderer => _frames[_activeFrame].Batch;
-    private readonly VulkanTextureAtlas _atlas;
+    private readonly List<VulkanTextureAtlas> _atlasPages = [];
+    private VulkanTextureAtlas ImageAtlas => _atlasPages[0];
     private VulkanReadbackBuffer _readback => _frames[_activeFrame].Readback;
     private readonly bool _readbackEnabled;
     private readonly SystemGlyphRasterizer _glyphRasterizer = new(cacheGlyphs: false);
@@ -89,7 +91,7 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
         {
             for (var i = 0; i < _frames.Length; i++)
                 _frames[i] = new FrameResources(_device, _swapchain, _readbackEnabled);
-            _atlas = new VulkanTextureAtlas(_device, _frames[0].Pipeline);
+            _atlasPages.Add(new VulkanTextureAtlas(_device, _frames[0].Pipeline));
         }
         catch
         {
@@ -194,7 +196,7 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
         if (_stateStack.Any(static state => state.IsLayer))
             throw new InvalidOperationException("PopLayer must close every active layer before presenting.");
         // Draw calls can add glyphs to the atlas, so upload after the frame has been built.
-        _atlas.Flush();
+        foreach (var page in _atlasPages) page.Flush();
 
         var api = _device.Api;
         var frame = _frames[_activeFrame];
@@ -205,7 +207,7 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
             Flags = CommandBufferUsageFlags.OneTimeSubmitBit
         };
         VulkanDevice.ThrowIfFailed(api.BeginCommandBuffer(cmd, in beginInfo), "vkBeginCommandBuffer");
-        _batchRenderer.RenderOffscreenLayers(cmd, _atlas, _swapchain.ImageFormat);
+        _batchRenderer.RenderOffscreenLayers(cmd, _atlasPages, _swapchain.ImageFormat);
 
         // Begin render pass
         var rootClear = _batchRenderer.RootClearColor;
@@ -227,7 +229,7 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
         api.CmdSetViewport(cmd, 0, 1, in viewport);
 
         // Render batched geometry
-        _batchRenderer.Render(cmd, _atlas, _swapchain.Extent);
+        _batchRenderer.Render(cmd, _atlasPages, _swapchain.Extent);
 
         api.CmdEndRenderPass(cmd);
 
@@ -459,6 +461,25 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
         var color = ResolveBrushTint(brush);
         var packed = PackColor(color);
 
+        if (OpenTypeTextLayoutProvider.GetParagraph(text) is { } paragraph)
+        {
+            var baseline = paragraph.SnapOriginY(origin.Y, DpiScale);
+            var useDirectMasks = IsDpiOnlyTransform();
+            foreach (var positioned in paragraph.Glyphs)
+            {
+                var pen = new Point(origin.X + positioned.Origin.X, baseline + positioned.Origin.Y);
+                var subpixelX = 0f;
+                var pixel = useDirectMasks
+                    ? OpenTypeTextLayoutProvider.GetMaskPosition(TransformPoint(pen), out subpixelX) : default;
+                if (GetOrRasterizeGlyph(text.Font, default, positioned.Face, positioned.Index, subpixelX) is not
+                    { AtlasW: > 0, AtlasH: > 0 } glyph) continue;
+                if (useDirectMasks) AddPixelAlignedTextQuad(glyph, pixel.X, pixel.Y, packed);
+                else AddTransformedTextQuad(glyph, pen.X, pen.Y, packed);
+            }
+            foreach (var rect in text.GetDecorationRects(origin)) FillRectColor(rect, color);
+            return;
+        }
+
         if (IsDpiOnlyTransform())
         {
             DrawPixelAlignedText(text, origin, packed);
@@ -480,31 +501,12 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
             {
                 var rune = visualRune.Glyph;
                 var advance = visualRune.Advance;
-                if (!rune.IsBmp) { x += advance; continue; }
-
-                var glyph = GetOrRasterizeGlyph(text.Font, (char)rune.Value);
+                var glyph = GetOrRasterizeGlyph(text.Font, rune);
                 if (glyph is not { } resolvedGlyph) { x += advance; continue; }
 
                 if (resolvedGlyph.AtlasW > 0 && resolvedGlyph.AtlasH > 0)
                 {
-                    var gx = x + resolvedGlyph.OffsetX;
-                    var gy = y + resolvedGlyph.OffsetY;
-                    var (u0, v0, u1, v1) = _atlas.GetUV(resolvedGlyph.AtlasX, resolvedGlyph.AtlasY, resolvedGlyph.AtlasW, resolvedGlyph.AtlasH);
-
-                    var tl = TransformPoint(new Point(gx, gy));
-                    var tr = TransformPoint(new Point(gx + resolvedGlyph.DrawWidth, gy));
-                    var br = TransformPoint(new Point(gx + resolvedGlyph.DrawWidth, gy + resolvedGlyph.DrawHeight));
-                    var bl = TransformPoint(new Point(gx, gy + resolvedGlyph.DrawHeight));
-
-                    Span<Vertex2D> verts =
-                    [
-                        new(tl.X, tl.Y, u0, v0, packed),
-                        new(tr.X, tr.Y, u1, v0, packed),
-                        new(br.X, br.Y, u1, v1, packed),
-                        new(bl.X, bl.Y, u0, v1, packed)
-                    ];
-                    ReadOnlySpan<uint> idx = [0, 1, 2, 0, 2, 3];
-                    AddBatch(verts, idx);
+                    AddTransformedTextQuad(resolvedGlyph, x, y, packed);
                 }
                 x += advance;
             }
@@ -512,6 +514,37 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
 
         foreach (var rect in text.GetDecorationRects(origin))
             FillRectColor(rect, color);
+    }
+
+    private void AddTransformedTextQuad(CachedGlyph glyph, float x, float y, uint packed)
+    {
+        var left = x + glyph.OffsetX;
+        var top = y + glyph.OffsetY;
+        var right = left + glyph.DrawWidth;
+        var bottom = top + glyph.DrawHeight;
+        AddTextQuad(glyph, TransformPoint(new Point(left, top)), TransformPoint(new Point(right, top)),
+            TransformPoint(new Point(right, bottom)), TransformPoint(new Point(left, bottom)), packed);
+    }
+
+    private void AddPixelAlignedTextQuad(CachedGlyph glyph, float x, float y, uint packed)
+    {
+        var left = x + glyph.PhysicalOffsetX - glyph.FilterBorder;
+        var top = y + glyph.PhysicalOffsetY - glyph.FilterBorder;
+        var right = left + glyph.AtlasW;
+        var bottom = top + glyph.AtlasH;
+        AddTextQuad(glyph, new Point(left, top), new Point(right, top),
+            new Point(right, bottom), new Point(left, bottom), packed);
+    }
+
+    private void AddTextQuad(CachedGlyph glyph, Point tl, Point tr, Point br, Point bl, uint packed)
+    {
+        var (u0, v0, u1, v1) = _atlasPages[glyph.Page].GetUV(glyph.AtlasX, glyph.AtlasY, glyph.AtlasW, glyph.AtlasH);
+        ReadOnlySpan<Vertex2D> vertices =
+        [
+            new(tl.X, tl.Y, u0, v0, packed), new(tr.X, tr.Y, u1, v0, packed),
+            new(br.X, br.Y, u1, v1, packed), new(bl.X, bl.Y, u0, v1, packed)
+        ];
+        AddDrawBatch(vertices, [0, 1, 2, 0, 2, 3], null, texturePage: glyph.Page);
     }
 
     public void DrawImage(Image image, Rect dest, Rect? source = null)
@@ -526,9 +559,9 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
         // append-only, so a cached region stays valid for the atlas lifetime.
         if (!_imageCache.TryGetValue(bitmap, out var cached))
         {
-            var (ax, ay) = _atlas.Allocate(bitmap.Width, bitmap.Height);
+            var (ax, ay) = ImageAtlas.Allocate(bitmap.Width, bitmap.Height);
 
-            _atlas.WriteBgraRegion(ax, ay, bitmap.Width, bitmap.Height, bitmap.Pixels);
+            ImageAtlas.WriteBgraRegion(ax, ay, bitmap.Width, bitmap.Height, bitmap.Pixels);
             cached = new CachedImage
             {
                 AtlasX = ax,
@@ -541,11 +574,11 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
         }
         else if (cached.ContentVersion != bitmap.ContentVersion)
         {
-            _atlas.WriteBgraRegion(cached.AtlasX, cached.AtlasY, cached.Width, cached.Height, bitmap.Pixels);
+            ImageAtlas.WriteBgraRegion(cached.AtlasX, cached.AtlasY, cached.Width, cached.Height, bitmap.Pixels);
             cached.ContentVersion = bitmap.ContentVersion;
         }
 
-        var (u0, v0, u1, v1) = _atlas.GetUV(cached.AtlasX, cached.AtlasY, cached.Width, cached.Height);
+        var (u0, v0, u1, v1) = ImageAtlas.GetUV(cached.AtlasX, cached.AtlasY, cached.Width, cached.Height);
         // Adjust UVs for source rect
         if (source.HasValue)
         {
@@ -758,9 +791,7 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
             {
                 var rune = visualRune.Glyph;
                 var advance = visualRune.Advance * DpiScale;
-                if (!rune.IsBmp) { x += advance; continue; }
-
-                var glyph = GetOrRasterizeGlyph(text.Font, (char)rune.Value);
+                var glyph = GetOrRasterizeGlyph(text.Font, rune);
                 if (glyph is not { } resolvedGlyph)
                 {
                     x += advance;
@@ -768,26 +799,7 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
                 }
 
                 if (resolvedGlyph.AtlasW > 0 && resolvedGlyph.AtlasH > 0)
-                {
-                    var glyphX = MathF.Round(x);
-                    var glyphY = MathF.Round(y);
-                    var left = glyphX + resolvedGlyph.PhysicalOffsetX - resolvedGlyph.FilterBorder;
-                    var top = glyphY + resolvedGlyph.PhysicalOffsetY - resolvedGlyph.FilterBorder;
-                    var right = left + resolvedGlyph.AtlasW;
-                    var bottom = top + resolvedGlyph.AtlasH;
-                    var (u0, v0, u1, v1) = _atlas.GetUV(
-                        resolvedGlyph.AtlasX, resolvedGlyph.AtlasY, resolvedGlyph.AtlasW, resolvedGlyph.AtlasH);
-
-                    Span<Vertex2D> vertices =
-                    [
-                        new(left, top, u0, v0, packed),
-                        new(right, top, u1, v0, packed),
-                        new(right, bottom, u1, v1, packed),
-                        new(left, bottom, u0, v1, packed)
-                    ];
-                    ReadOnlySpan<uint> indices = [0, 1, 2, 0, 2, 3];
-                    AddBatch(vertices, indices);
-                }
+                    AddPixelAlignedTextQuad(resolvedGlyph, MathF.Round(x), MathF.Round(y), packed);
                 x += advance;
             }
         }
@@ -813,7 +825,7 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
         _geometryCache.Clear();
         _clipCache.Clear();
         foreach (var frame in _frames) frame.Dispose(_device, releasePipeline: false);
-        _atlas.Dispose();
+        foreach (var page in _atlasPages) page.Dispose();
         foreach (var frame in _frames) frame.Pipeline.Dispose();
         _swapchain.Dispose();
         _device.Dispose();
@@ -1052,10 +1064,13 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
 
     // ─── Glyph cache ──────────────────────────────────────────────────────
 
-    private readonly record struct GlyphCacheKey(string Family, float Size, int Weight, int Style, char Char);
+    private readonly record struct GlyphCacheKey(string Family, float Size, float Dpi, FontWeight Weight, FontStyle Style,
+        Rune Rune, int FontGeneration, bool UseLiteralFamily, string Fallbacks,
+        IReadOnlyList<string> DefaultFallbacks, FontEntry? Face, ushort Index, float SubpixelX);
 
     private struct CachedGlyph
     {
+        public int Page;
         public int AtlasX, AtlasY, AtlasW, AtlasH;
         public int PhysicalOffsetX, PhysicalOffsetY, FilterBorder;
         public float OffsetX, OffsetY, DrawWidth, DrawHeight;
@@ -1067,13 +1082,21 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
         public long ContentVersion;
     }
 
-    private CachedGlyph? GetOrRasterizeGlyph(Font font, char ch)
+    private CachedGlyph? GetOrRasterizeGlyph(Font font, Rune rune, FontEntry? face = null, ushort glyphIndex = 0,
+        float subpixelX = 0)
     {
-        var physicalSize = font.Size * DpiScale;
-        var key = new GlyphCacheKey(font.Family, physicalSize, (int)font.Weight, (int)font.Style, ch);
-        if (_glyphCache.TryGetValue(key, out var cached)) return cached;
+        var physicalSize = (face == null ? font.Size : Math.Max(1, font.Size)) * DpiScale;
+        var key = new GlyphCacheKey(font.Family, physicalSize, DpiScale, font.Weight, font.Style, rune,
+            FontCollection.Shared.CustomGeneration, font.UseLiteralFamily, string.Join('\0', font.FallbackFamilies),
+            FontManager.Instance.DefaultFallbackFamilies, face, glyphIndex, subpixelX);
+        if (_glyphCache.TryGetValue(key, out var cached))
+        {
+            if (cached.AtlasW > 0) _atlasPages[cached.Page].LastGlyphSubmission = _submittedFrames + 1;
+            return cached;
+        }
 
-        var rasterized = _glyphRasterizer.Rasterize(font.WithSize(physicalSize), ch);
+        var rasterized = face == null ? _glyphRasterizer.Rasterize(font.WithSize(physicalSize), rune)
+            : OpenTypeTextLayoutProvider.Shared.Rasterize(face, glyphIndex, physicalSize, subpixelX);
         if (rasterized == null) return null;
 
         var glyph = new CachedGlyph
@@ -1089,9 +1112,11 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
             const int filterBorder = 1;
             var atlasWidth = rasterized.Width + filterBorder * 2;
             var atlasHeight = rasterized.Height + filterBorder * 2;
-            var (ax, ay) = _atlas.Allocate(atlasWidth, atlasHeight);
-            _atlas.WritePaddedCoverageRegion(ax, ay, rasterized.Width, rasterized.Height,
+            var (page, ax, ay) = AllocateGlyphRegion(atlasWidth, atlasHeight);
+            _atlasPages[page].WritePaddedCoverageRegion(ax, ay, rasterized.Width, rasterized.Height,
                 rasterized.Stride, rasterized.Coverage, filterBorder);
+            _atlasPages[page].LastGlyphSubmission = _submittedFrames + 1;
+            glyph.Page = page;
             glyph.AtlasX = ax;
             glyph.AtlasY = ay;
             glyph.AtlasW = atlasWidth;
@@ -1107,12 +1132,42 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
         return glyph;
     }
 
+    private (int Page, int X, int Y) AllocateGlyphRegion(int width, int height)
+    {
+        var reusable = 0;
+        for (var i = 1; i < _atlasPages.Count; i++)
+        {
+            var page = _atlasPages[i];
+            if (page.TryAllocate(width, height, out var region)) return (i, region.X, region.Y);
+            if (page.LastGlyphSubmission <= _completedFrames &&
+                (reusable == 0 || page.LastGlyphSubmission < _atlasPages[reusable].LastGlyphSubmission))
+                reusable = i;
+        }
+
+        // Page zero owns images and the solid white pixel. Glyph-only pages may be reused once
+        // the last submission sampling them is complete, including draws into offscreen layers.
+        if (reusable == 0)
+        {
+            reusable = _atlasPages.Count;
+            _atlasPages.Add(new VulkanTextureAtlas(_device, _pipeline));
+        }
+        else
+        {
+            foreach (var entry in _glyphCache)
+                if (entry.Value.Page == reusable) _glyphCache.Remove(entry.Key);
+        }
+        _atlasPages[reusable].ResetGlyphPage();
+        var (x, y) = _atlasPages[reusable].Allocate(width, height);
+        return (reusable, x, y);
+    }
+
     // ─── Utility ──────────────────────────────────────────────────────────
 
     private void AddBatch(ReadOnlySpan<Vertex2D> vertices, ReadOnlySpan<uint> indices, uint? fillColor = null) =>
         AddDrawBatch(vertices, indices, null, fillColor);
 
-    private void AddDrawBatch(ReadOnlySpan<Vertex2D> vertices, ReadOnlySpan<uint> indices, int? layerId, uint? fillColor = null)
+    private void AddDrawBatch(ReadOnlySpan<Vertex2D> vertices, ReadOnlySpan<uint> indices, int? layerId,
+        uint? fillColor = null, int texturePage = 0)
     {
         var clip = _currentClip.Bounds;
         if (clip.IsEmpty) return;
@@ -1131,7 +1186,7 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
         if (layerId is { } id)
             _batchRenderer.AddLayerBatch(vertices, indices, id, left, top, right - left, bottom - top);
         else
-            _batchRenderer.AddBatch(vertices, indices, 0, left, top, right - left, bottom - top, _currentMaterial, fillColor);
+            _batchRenderer.AddBatch(vertices, indices, (ulong)texturePage, left, top, right - left, bottom - top, _currentMaterial, fillColor);
     }
 
     private Point TransformPoint(Point p)

@@ -51,19 +51,25 @@ internal sealed class StbGlyphRasterizer
     {
         var info = entry.AcquireFontInfo();
         if (info == null) return null;
+        var index = StbTrueType.stbtt_FindGlyphIndex(info, rune.Value);
+        return index == 0 ? null : RasterizeGlyph(info, font.Size, index);
+    }
 
-        var scale = StbTrueType.stbtt_ScaleForMappingEmToPixels(info, font.Size);
+    internal static RasterizedGlyph? RasterizeGlyph(FontEntry entry, float size, ushort index, float subpixelX) =>
+        entry.AcquireFontInfo() is { } info ? RasterizeGlyph(info, size, index, subpixelX) : null;
+
+    private static unsafe RasterizedGlyph? RasterizeGlyph(StbTrueType.stbtt_fontinfo info, float size, int index,
+        float subpixelX = 0)
+    {
+        var scale = StbTrueType.stbtt_ScaleForMappingEmToPixels(info, size);
         if (scale <= 0) return null;
 
-        var codepoint = rune.Value;
-        var glyphIndex = StbTrueType.stbtt_FindGlyphIndex(info, codepoint);
-        if (glyphIndex == 0) return null;
-
         int advanceWidth, leftSideBearing;
-        StbTrueType.stbtt_GetCodepointHMetrics(info, codepoint, &advanceWidth, &leftSideBearing);
+        StbTrueType.stbtt_GetGlyphHMetrics(info, index, &advanceWidth, &leftSideBearing);
 
         int width, height, xoff, yoff;
-        byte* bitmap = StbTrueType.stbtt_GetCodepointBitmap(info, scale, scale, codepoint, &width, &height, &xoff, &yoff);
+        byte* bitmap = StbTrueType.stbtt_GetGlyphBitmapSubpixel(info, scale, scale, subpixelX, 0, index,
+            &width, &height, &xoff, &yoff);
         try
         {
             if (bitmap == null || width <= 0 || height <= 0)
@@ -118,6 +124,7 @@ internal sealed class FontEntry
 {
     private readonly string? _path;
     private readonly int _offset;
+    private readonly int _collectionIndex;
     private byte[]? _data;
     private readonly object _infoGate = new();
     private volatile bool _fontInfoInitialized;
@@ -147,13 +154,15 @@ internal sealed class FontEntry
         string path,
         int offset = 0,
         FontWeight weight = FontWeight.Normal,
-        FontStyle style = FontStyle.Normal)
+        FontStyle style = FontStyle.Normal,
+        int collectionIndex = 0)
     {
         Family = family;
         Weight = weight;
         Style = style;
         _path = path;
         _offset = offset;
+        _collectionIndex = collectionIndex;
     }
 
     /// <summary>该字体面的 CSS 字重。</summary>
@@ -162,11 +171,25 @@ internal sealed class FontEntry
     /// <summary>该字体面的 CSS 样式。</summary>
     public FontStyle Style { get; }
 
+    internal bool HasColorGlyphs { get; set; }
+
     /// <summary>字体在 TTC 中的偏移。</summary>
     public int Offset => _offset;
 
     /// <summary>获取字体文件字节。</summary>
     public byte[]? GetData() => EnsureData();
+
+    internal unsafe int GetFaceIndex(byte[] data)
+    {
+        if (_offset == 0) return _collectionIndex;
+        fixed (byte* pointer = data)
+        {
+            var count = StbTrueType.stbtt_GetNumberOfFonts(pointer);
+            for (var index = 0; index < count; index++)
+                if (StbTrueType.stbtt_GetFontOffsetForIndex(pointer, index) == _offset) return index;
+        }
+        return 0;
+    }
 
     /// <summary>按 CSS em 尺寸读取字体垂直度量。</summary>
     public unsafe bool TryGetFontMetrics(float size, out FontMetrics metrics)
@@ -203,7 +226,7 @@ internal sealed class FontEntry
             var data = EnsureData();
             if (data is { Length: >= 12 })
             {
-                var offset = _offset != 0 ? _offset : GetFirstFaceOffset(data);
+                var offset = _offset != 0 ? _offset : GetFaceOffset(data);
                 if (offset >= 0 && offset <= data.Length - 12)
                 {
                     try
@@ -221,10 +244,10 @@ internal sealed class FontEntry
         }
     }
 
-    private static unsafe int GetFirstFaceOffset(byte[] data)
+    private unsafe int GetFaceOffset(byte[] data)
     {
         fixed (byte* pointer = data)
-            return StbTrueType.stbtt_GetFontOffsetForIndex(pointer, 0);
+            return StbTrueType.stbtt_GetFontOffsetForIndex(pointer, _collectionIndex);
     }
 
     private byte[]? EnsureData()
@@ -256,6 +279,7 @@ internal sealed class FontCollection
     private readonly object _gate = new();
     private readonly Dictionary<string, FontEntry> _byFamily = new(NormalizedComparer.Instance);
     private readonly Dictionary<string, List<FontEntry>> _customFaces = new(NormalizedComparer.Instance);
+    private readonly Dictionary<(string Family, FontWeight Weight, FontStyle Style), FontEntry?> _shapingFaces = [];
     private readonly HashSet<string> _customFamilies = new(NormalizedComparer.Instance);
     private readonly List<FontEntry> _fallbacks = [];
     private string? _cjkFamily;
@@ -402,6 +426,23 @@ internal sealed class FontCollection
             if (family != null && _byFamily.TryGetValue(family, out var script) && Covers(script, rune))
                 return script;
             return _fallbacks.FirstOrDefault(entry => entry != primary && Covers(entry, rune));
+        }
+    }
+
+    internal FontEntry? ResolveFace(string family, FontWeight weight, FontStyle style)
+    {
+        lock (_gate)
+        {
+            var key = Normalize(family);
+            if (_customFaces.TryGetValue(key, out var faces)) return MatchFace(faces, weight, style);
+            var faceKey = (key, weight, style);
+            if (_shapingFaces.TryGetValue(faceKey, out var cached)) return cached;
+
+            var face = OperatingSystem.IsWindows() ? WindowsFontFiles.Resolve(family, weight, style) : null;
+            face ??= _byFamily.TryGetValue(key, out var system) && system.Weight == weight && system.Style == style
+                ? system : null;
+            if (_shapingFaces.Count >= 128) _shapingFaces.Clear();
+            return _shapingFaces[faceKey] = face;
         }
     }
 

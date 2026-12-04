@@ -109,9 +109,9 @@ public sealed class TextLayout
 - 行高 = `font.Size * line-height`
 - 对齐：left / center / right
 
-桌面 Skia 先按方向、脚本和字体分段，用 HarfBuzz 生成字形编号、位移和步进，再用字形簇的宽度换行。绘制、选区和光标共用这次布局，偏移保留为原文的 UTF-16 索引。正 `letter-spacing` 关闭可选的 `liga` 连字。公共断行器和 HTML 窄栏在词太长时按字素簇换行，组合音标、旗帜和 ZWJ emoji 可以作为一个单元移到下一行。字形是否可见取决于字体覆盖。
+桌面 Skia、Software、Vulkan、Direct2D、Godot 和 AndroidCanvas 共用整形与断行逻辑。文字先按方向、脚本和字体分段，用 HarfBuzz 生成字形编号、位移和步进，再按整形后的字形簇宽度换行。绘制、选区和光标共用这次布局，偏移保留为原文的 UTF-16 索引。正 `letter-spacing` 关闭可选的 `liga` 连字。公共断行器和 HTML 窄栏在词太长时按字素簇换行，组合音标、旗帜和 ZWJ emoji 可以作为一个单元移到下一行。
 
-这里对照的是 SkiaSharp 4.150.1 的 HarfBuzz 字体缩放、字形偏移和 SkParagraph 的先整形再断行顺序。双向分段使用 Square 的 `BidiText`，断行机会使用 Square 的空白和 CJK 规则。完整的 ICU 双向控制符和语言词典断行仍属 M7。[SKShaper 源码](https://github.com/mono/SkiaSharp/blob/c3e4f4c20e1f23ab74d31a8838a5bd6dc55365f2/source/SkiaSharp.HarfBuzz/SkiaSharp.HarfBuzz/SKShaper.cs#L54-L100) · [SkParagraph 断行源码](https://github.com/mono/skia/blob/0aa2d542e833ffd1d4d1b68a5152375e7f65ce11/modules/skparagraph/src/TextWrapper.cpp#L52-L74)
+实现参考 SkiaSharp 4.150.1 的字体缩放与字形偏移，以及 SkParagraph 的断行顺序。非 Skia 后端使用独立的 HarfBuzzSharp。Software 和 Vulkan 的像素对齐路径采用 Skia 的四档横向亚像素位置。Direct2D 在共享布局的字形簇基线上用 DirectWrite 绘制彩色字体。系统字体匹配、彩色字形、字体 hinting 和抗锯齿仍随平台及后端而异。双向分段使用 Square 的 `BidiText`，断行机会使用 Square 的空白和 CJK 规则。完整的 ICU 双向控制符和语言词典断行仍属 M7。[SKShaper 源码](https://github.com/mono/SkiaSharp/blob/c3e4f4c20e1f23ab74d31a8838a5bd6dc55365f2/source/SkiaSharp.HarfBuzz/SkiaSharp.HarfBuzz/SKShaper.cs#L54-L100) · [SkParagraph 断行源码](https://github.com/mono/skia/blob/0aa2d542e833ffd1d4d1b68a5152375e7f65ce11/modules/skparagraph/src/TextWrapper.cpp#L52-L74) · [Skia 字形掩码定位源码](https://github.com/mono/skia/blob/0aa2d542e833ffd1d4d1b68a5152375e7f65ce11/src/core/SkGlyphRunPainter.cpp#L120-L150)
 
 ### 5.3 完整排版（M7）
 
@@ -183,6 +183,8 @@ Software 后端按 Unicode 标量为缺失字形选字体。已有字形保留�
 - 在创建窗口之前用 `FontManager.Instance.DefaultFallbackFamilies = ["My Symbols", "Segoe UI Emoji"];` 配置应用级候选。自定义族可先用 `FontFace` 加载，再明确写入列表。自定义主族和私用区码位仅按显式设置的族查找，避免误用其他图标字体。
 
 Win32 Software 已验证 `♡ ● ○ ■ □ ⚙ ≡ ▶` 以及 `🎵`（U+1F3B5）都有可绘制的字形。Software 使用单色灰度覆盖。颜色字形、ZWJ emoji 组合、变体选择符组合、仅有位图或彩色图层的码位，以及已安装候选字体中没有轮廓的码位，仍可能缺字或分开呈现。跨平台覆盖取决于可用字体。DirectWrite 和 Skia 的原生文本路径各自解析字体。
+
+Vulkan、Godot 和 Direct2D 的回退文字路径也会把完整的 Unicode 标量交给同一字体回退逻辑。
 
 ---
 

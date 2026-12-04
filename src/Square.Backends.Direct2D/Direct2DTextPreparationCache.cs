@@ -29,6 +29,8 @@ internal sealed class Direct2DTextPreparationCache
     {
         ArgumentNullException.ThrowIfNull(text);
         if (!UsesStandardProviders || text.Text is null || text.Font is null || text.Font.Family is null) return null;
+        if (text.Font.FallbackFamilies.Count > 0 ||
+            Square.Text.FontManager.Instance.DefaultFallbackFamilies.Count > 0) return null;
         var key = Key.Capture(text);
         if (_entries.TryGetValue(key, out var hit))
         {
@@ -88,16 +90,16 @@ internal sealed class Direct2DTextPreparationCache
             CollapseNewlines = key.Wrapping.CollapseNewlines,
             TextDecorationLines = key.Wrapping.Decoration
         };
-        // Preserve the preparation order and use the exact existing routines.
-        var lines = TextWrapping.Wrap(text.Text, text.MaxSize.Width,
-            (_, rune) => TextLayout.MeasureRuneAdvance(rune, text.Font), text.WrappingOptions).ToArray();
+        var visualLines = text.GetPortableVisualLines();
+        var lines = new TextLineRange[visualLines.Count];
         var lineHeight = TextMetrics.GetLineHeight(text.Font, text.LineHeight);
         var baseline = TextMetrics.GetBaselineOffset(text.Font, lineHeight);
         var visual = new ReadOnlyCollection<TextVisualRune>[lines.Length];
         var bytes = 128L + (long)lines.Length * 12;
         for (var index = 0; index < lines.Length; index++)
         {
-            var runes = text.EnumerateVisualRunes(lines[index]).ToArray();
+            lines[index] = visualLines[index].LogicalRange;
+            var runes = visualLines[index].Runes.ToArray();
             visual[index] = Array.AsReadOnly(runes);
             bytes += 96L + (long)runes.Length * 32;
         }
@@ -129,10 +131,10 @@ internal sealed class Direct2DTextPreparationCache
     private static int Bits(float value) => BitConverter.SingleToInt32Bits(value);
     private static float Float(int bits) => BitConverter.Int32BitsToSingle(bits);
 
-    private readonly record struct FontState(string Family, int Size, FontWeight Weight, FontStyle Style)
+    private readonly record struct FontState(string Family, int Size, FontWeight Weight, FontStyle Style, bool UseLiteralFamily)
     {
-        public static FontState Capture(Font font) => new(font.Family, Bits(font.Size), font.Weight, font.Style);
-        public Font CreateFont() => new(Family, Float(Size), Weight, Style);
+        public static FontState Capture(Font font) => new(font.Family, Bits(font.Size), font.Weight, font.Style, font.UseLiteralFamily);
+        public Font CreateFont() => new(Family, Float(Size), Weight, Style) { UseLiteralFamily = UseLiteralFamily };
     }
 
     private readonly record struct WrappingState(TextWhiteSpaceMode WhiteSpace, int LetterSpacing, int WordSpacing,

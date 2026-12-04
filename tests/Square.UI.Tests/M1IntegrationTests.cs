@@ -801,6 +801,24 @@ public class M1IntegrationTests
     }
 
     [Fact]
+    public void TextAreaMovesAndDeletesOneHardBreakAtATime()
+    {
+        using var scope = TextLayoutProviderContext.Push(new Square.Backends.RenderBackendFactory().TextLayoutProvider);
+        var editor = new TextArea { Value = "A\n\nB" };
+        editor.SetSelection(3, 3);
+        editor.HandleKey(37);
+        Assert.Equal(2, editor.CaretIndex);
+        editor.HandleKey(39);
+        Assert.Equal(3, editor.CaretIndex);
+        editor.HandleKey(8);
+        Assert.Equal("A\nB", editor.Value);
+        editor.Value = "A\n\nB";
+        editor.SetSelection(1, 1);
+        editor.HandleKey(46);
+        Assert.Equal("A\nB", editor.Value);
+    }
+
+    [Fact]
     public void TextEditorSupportsKeyboardSelectionAndReplacement()
     {
         var input = new Input { Value = "A中B", Geometry = new Rect(0, 0, 200, 36) };

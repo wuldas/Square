@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Square.Graphics;
+using Square.Text;
 using Square.Text.Glyph;
 
 namespace Square.Backends;
@@ -707,8 +708,54 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
     {
         if (brush is not SolidColorBrush sc) return;
         if (string.IsNullOrEmpty(text.Text)) return;
+        if (OpenTypeTextLayoutProvider.GetParagraph(text) is { } paragraph)
+        {
+            if (!Matrix3x2.Invert(_currentTransform, out var inverse)) return;
+            var y = paragraph.SnapOriginY(origin.Y, _dpiScale);
+            var scale = Math.Max(GetTransformScaleX(), GetTransformScaleY());
+            // Extreme zoom can be sampled from the normal DPI mask without allocating a viewport-sized glyph.
+            var rasterScale = text.Font.Size * scale <= 2048 ? scale : _dpiScale;
+            var direct = _currentTransform.M12 == 0 && _currentTransform.M21 == 0 &&
+                _currentTransform.M11 == rasterScale && _currentTransform.M22 == rasterScale;
+            var size = Math.Max(1, text.Font.Size) * rasterScale;
+            foreach (var positioned in paragraph.Glyphs)
+            {
+                var pen = new Point(origin.X + positioned.Origin.X, y + positioned.Origin.Y);
+                var subpixelX = 0f;
+                var pixel = direct ? OpenTypeTextLayoutProvider.GetMaskPosition(TransformPoint(pen), out subpixelX) : default;
+                var glyph = OpenTypeTextLayoutProvider.Shared.Rasterize(positioned.Face, positioned.Index, size, subpixelX);
+                if (glyph is not { Width: > 0, Height: > 0 }) continue;
+                if (direct) DrawSubpixelGlyph(glyph, pixel.X + glyph.OffsetX, (int)pixel.Y + glyph.OffsetY, sc.Color);
+                else DrawTransformedGlyph(glyph, pen, rasterScale, inverse, sc.Color);
+            }
+            foreach (var rect in text.GetDecorationRects(origin)) FillRect(rect, brush);
+            return;
+        }
         RenderText(text, TransformPoint(origin), sc.Color);
         RenderTextDecorations(text, TransformPoint(origin), sc.Color);
+    }
+
+    private void DrawTransformedGlyph(RasterizedGlyph glyph, Point pen, float scale, Matrix3x2 inverse, Color color)
+    {
+        var left = pen.X + glyph.OffsetX / scale;
+        var top = pen.Y + glyph.OffsetY / scale;
+        var bounds = ClipRect(TransformRect(new Rect(left - 0.5f / scale, top - 0.5f / scale,
+            (glyph.Width + 1) / scale, (glyph.Height + 1) / scale)));
+        for (var y = (int)MathF.Floor(bounds.Top); y < bounds.Bottom; y++)
+        for (var x = (int)MathF.Floor(bounds.Left); x < bounds.Right; x++)
+        {
+            var point = TransformPoint(inverse, x + 0.5f, y + 0.5f);
+            var u = (point.X - left) * scale - 0.5f;
+            var v = (point.Y - top) * scale - 0.5f;
+            var column = (int)MathF.Floor(u);
+            var row = (int)MathF.Floor(v);
+            var upper = float.Lerp(Sample(column, row), Sample(column + 1, row), u - column);
+            var lower = float.Lerp(Sample(column, row + 1), Sample(column + 1, row + 1), u - column);
+            BlendPixelCoverage(x, y, color, (byte)MathF.Round(float.Lerp(upper, lower, v - row)));
+        }
+
+        byte Sample(int column, int row) => (uint)column < (uint)glyph.Width && (uint)row < (uint)glyph.Height
+            ? glyph.Coverage[row * glyph.Stride + column] : (byte)0;
     }
 
     public void DrawImage(Image image, Rect dest, Rect? source = null)

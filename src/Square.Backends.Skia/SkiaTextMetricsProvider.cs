@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using SkiaSharp;
 using SkiaSharp.HarfBuzz;
@@ -7,7 +8,7 @@ using Square.Text.Glyph;
 
 namespace Square.Backends.Skia;
 
-internal sealed class SkiaTextMetricsProvider : ITextLayoutProvider
+internal sealed class SkiaTextMetricsProvider : ITextLayoutProvider, IShapingFontSource<SKTypeface>
 {
     private readonly Dictionary<FontKey, FontMetrics> _fontMetrics = [];
     private readonly Dictionary<GlyphKey, GlyphMetrics> _glyphMetrics = [];
@@ -16,28 +17,27 @@ internal sealed class SkiaTextMetricsProvider : ITextLayoutProvider
     private readonly object _sync = new();
     private readonly Dictionary<SKTypeface, HarfBuzzSharp.Font> _shapers = [];
     private readonly Dictionary<SKTypeface, SKFont> _coverageFonts = [];
-    private readonly Dictionary<LayoutKey, SkiaParagraph?> _layouts = [];
+    private readonly Dictionary<LayoutKey, PreparedParagraph?> _layouts = [];
+    private readonly ConditionalWeakTable<TextLayout, InstanceParagraph> _largeLayouts = new();
     private readonly Queue<LayoutKey> _layoutOrder = [];
     private int _cachedCharacters;
     private int _fontGeneration = -1;
     private IReadOnlyList<string>? _defaultFallbacks;
     private const int MaxCachedCharacters = 65536;
-    // Same design scale as SkiaSharp.HarfBuzz 4.150.1, SKShaper.cs:26-29.
-    internal const int ShapingScale = 512;
 
     public bool TryCreateLayout(TextLayout layout, out ITextLayoutSnapshot? snapshot)
     {
         ArgumentNullException.ThrowIfNull(layout);
         if (string.IsNullOrEmpty(layout.Text))
         {
+            lock (_sync) RemoveLargeParagraph(layout);
             snapshot = null;
             return false;
         }
         lock (_sync)
         {
             var paragraph = GetParagraph(layout);
-            snapshot = paragraph;
-            if (layout.Text.Length > MaxCachedCharacters) paragraph?.ReleaseBlob();
+            snapshot = paragraph?.Layout;
             return paragraph != null;
         }
     }
@@ -48,26 +48,37 @@ internal sealed class SkiaTextMetricsProvider : ITextLayoutProvider
         {
             var paragraph = GetParagraph(layout);
             if (paragraph == null) return false;
-            try { paragraph.Draw(canvas, origin, paint, dpiScale); }
-            finally { if (layout.Text.Length > MaxCachedCharacters) paragraph.ReleaseBlob(); }
+            if (paragraph.Blob is { } blob)
+                canvas.DrawText(blob, origin.X, paragraph.Layout.SnapOriginY(origin.Y, dpiScale), paint);
             return true;
         }
     }
 
-    private SkiaParagraph? GetParagraph(TextLayout layout)
+    private PreparedParagraph? GetParagraph(TextLayout layout)
     {
         EnsureFontsCurrent();
         var key = new LayoutKey(layout.Text, FontKey.From(layout.Font), layout.MaxSize.Width,
             layout.Alignment, layout.Direction, layout.UnicodeBidi, layout.LineHeight, layout.WrappingOptions);
-        if (_layouts.TryGetValue(key, out var cached)) return cached;
+        if (_largeLayouts.TryGetValue(layout, out var previousInstance))
+        {
+            if (previousInstance.Key == key) return previousInstance.Paragraph;
+            RemoveLargeParagraph(layout);
+        }
+        var large = layout.Text.Length > MaxCachedCharacters;
+        if (!large && _layouts.TryGetValue(key, out var cached)) return cached;
         var metrics = GetFontMetrics(layout.Font, key.Font);
-        var paragraph = SkiaParagraph.Shape(layout, this, metrics);
-        if (layout.Text.Length > MaxCachedCharacters) return paragraph;
+        var shaped = ShapedParagraph<SKTypeface>.Shape(layout, this, metrics);
+        var paragraph = shaped == null ? null : new PreparedParagraph(shaped, BuildBlob(shaped, layout.Font.Size));
+        if (large)
+        {
+            _largeLayouts.Add(layout, new InstanceParagraph(key, paragraph));
+            return paragraph;
+        }
         while (_layouts.Count >= 128 || _cachedCharacters + layout.Text.Length > MaxCachedCharacters)
         {
             var oldest = _layoutOrder.Dequeue();
             _layouts.Remove(oldest, out var previous);
-            previous?.ReleaseBlob();
+            previous?.Blob?.Dispose();
             _cachedCharacters -= oldest.Text.Length;
         }
         _layouts.Add(key, paragraph);
@@ -76,12 +87,19 @@ internal sealed class SkiaTextMetricsProvider : ITextLayoutProvider
         return paragraph;
     }
 
+    private void RemoveLargeParagraph(TextLayout layout)
+    {
+        if (_largeLayouts.Remove(layout, out var entry)) entry.Paragraph?.Blob?.Dispose();
+    }
+
     private void EnsureFontsCurrent()
     {
         var generation = _fonts.CustomGeneration;
         var fallbacks = FontManager.Instance.DefaultFallbackFamilies;
         if (generation == _fontGeneration && ReferenceEquals(fallbacks, _defaultFallbacks)) return;
-        foreach (var layout in _layouts.Values) layout?.ReleaseBlob();
+        foreach (var entry in _largeLayouts) entry.Value.Paragraph?.Blob?.Dispose();
+        _largeLayouts.Clear();
+        foreach (var layout in _layouts.Values) layout?.Blob?.Dispose();
         _layoutOrder.Clear();
         _layouts.Clear();
         _cachedCharacters = 0;
@@ -226,7 +244,8 @@ internal sealed class SkiaTextMetricsProvider : ITextLayoutProvider
         if (copied) stream.Dispose();
         using var face = new HarfBuzzSharp.Face(blob, index);
         shaper = new HarfBuzzSharp.Font(face);
-        shaper.SetScale(ShapingScale, ShapingScale);
+        var scale = ShapedParagraph<SKTypeface>.ShapingScale;
+        shaper.SetScale(scale, scale);
         shaper.SetFunctionsOpenType();
         if (_shapers.Count >= 32)
         {
@@ -244,6 +263,49 @@ internal sealed class SkiaTextMetricsProvider : ITextLayoutProvider
             Subpixel = true,
             LinearMetrics = true
         };
+
+    SKTypeface IShapingFontSource<SKTypeface>.ResolveTypeface(Font font, ReadOnlySpan<char> grapheme) =>
+        ResolveTypeface(font, grapheme);
+
+    HarfBuzzSharp.Font? IShapingFontSource<SKTypeface>.GetShaper(SKTypeface face) => GetShaper(face);
+
+    void IShapingFontSource<SKTypeface>.GetGlyphBounds(SKTypeface face, float size, ReadOnlySpan<ushort> glyphs,
+        Span<Rect> bounds)
+    {
+        using var font = CreateFont(face, size);
+        Span<SKRect> nativeBounds = glyphs.Length <= 128 ? stackalloc SKRect[glyphs.Length] : new SKRect[glyphs.Length];
+        font.GetGlyphWidths(glyphs, Span<float>.Empty, nativeBounds, null);
+        for (var i = 0; i < bounds.Length; i++)
+        {
+            var rect = nativeBounds[i];
+            bounds[i] = new Rect(rect.Left, rect.Top, rect.Width, rect.Height);
+        }
+    }
+
+    private static SKTextBlob? BuildBlob(ShapedParagraph<SKTypeface> paragraph, float size)
+    {
+        using var builder = new SKTextBlobBuilder();
+        var glyphs = paragraph.Glyphs;
+        for (var start = 0; start < glyphs.Count;)
+        {
+            var face = glyphs[start].Face;
+            var end = start + 1;
+            while (end < glyphs.Count && ReferenceEquals(glyphs[end].Face, face)) end++;
+            using var font = CreateFont(face, size);
+            var run = builder.AllocatePositionedRun(font, end - start);
+            for (var i = start; i < end; i++)
+            {
+                var glyph = glyphs[i];
+                run.Glyphs[i - start] = glyph.Index;
+                run.Positions[i - start] = new SKPoint(glyph.Origin.X, glyph.Origin.Y);
+            }
+            start = end;
+        }
+        return builder.Build();
+    }
+
+    private sealed record PreparedParagraph(ShapedParagraph<SKTypeface> Layout, SKTextBlob? Blob);
+    private sealed record InstanceParagraph(LayoutKey Key, PreparedParagraph? Paragraph);
 
     private static string ResolveFamily(string family) => family.ToLowerInvariant() switch
     {

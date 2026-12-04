@@ -7,6 +7,7 @@ using DirectN.Extensions;
 using DirectN.Extensions.Com;
 using Square.Graphics;
 using Square.Text.Glyph;
+using Square.Text;
 using Bitmap = Square.Graphics.Bitmap;
 using Color = Square.Graphics.Color;
 using Image = Square.Graphics.Image;
@@ -332,59 +333,51 @@ internal sealed unsafe class Direct2DRenderContext :
         EnsureDrawing();
         if (string.IsNullOrEmpty(text.Text)) return;
         using var nativeBrush = CreateBrush(brush);
-        if (ReferenceEquals(TextLayoutProviderContext.Current, DirectWriteTextLayoutProvider.Shared) &&
+        var paragraph = OpenTypeTextLayoutProvider.GetParagraph(text);
+        if (paragraph == null &&
+            TextLayoutProviderContext.Current is Direct2DLayoutProvider or DirectWriteTextLayoutProvider &&
             DirectWriteTextLayoutProvider.Shared.TryDraw(text, _targetNative!, origin, nativeBrush.Object))
         {
             foreach (var rect in text.GetDecorationRects(origin))
                 _targetNative!.FillRectangle(ToRect(rect), nativeBrush.Object);
             return;
         }
-        var prepared = _textPreparationCache.Get(text);
-        var lines = prepared?.Lines ?? TextWrapping.Wrap(text.Text, text.MaxSize.Width, (offset, rune) =>
-            TextLayout.MeasureRuneAdvance(rune, text.Font), text.WrappingOptions);
-        var lineHeight = prepared?.LineHeight ?? TextMetrics.GetLineHeight(text.Font, text.LineHeight);
-        var baselineOffset = prepared?.BaselineOffset ?? TextMetrics.GetBaselineOffset(text.Font, lineHeight);
-
         var antialiasMode = _targetNative!.GetAntialiasMode();
         _targetNative!.SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_ALIASED);
         try
         {
-            for (var lineIndex = 0; lineIndex < lines.Count; lineIndex++)
+            if (paragraph != null)
             {
-                var line = lines[lineIndex];
-                var indent = text.GetLineIndent(lineIndex);
-                var x = origin.X + indent + GetTextAlignmentOffset(text, line.Width + indent);
-                var baseline = origin.Y + lineIndex * lineHeight + baselineOffset;
-                foreach (var visualRune in prepared?.GetVisualRunes(lineIndex) ?? text.EnumerateVisualRunes(line))
+                var y = paragraph.SnapOriginY(origin.Y, _dpiScale);
+                var nextColor = 0;
+                for (var i = 0; i < paragraph.Glyphs.Count; i++)
                 {
-                    var rune = visualRune.Glyph;
-                    var glyph = GetOrCreateGlyph(text.Font, rune.IsBmp ? (char)rune.Value : '\ufffd');
-                    try
+                    var positioned = paragraph.Glyphs[i];
+                    if (nextColor < paragraph.ColorClusters.Count && paragraph.ColorClusters[nextColor].FirstGlyph == i)
                     {
-                        if (glyph is { Width: > 0, Height: > 0 })
+                        var cluster = paragraph.ColorClusters[nextColor++];
+                        var face = positioned.Face;
+                        var colorText = new TextLayout(text.Text[cluster.Start..cluster.End],
+                            new Font(face.Family, text.Font.Size, face.Weight, face.Style))
                         {
-                            var glyphX = SnapTextCoordinate(x, _currentTransform.M31);
-                            var glyphBaseline = SnapTextCoordinate(baseline, _currentTransform.M32);
-                            var destination = new D2D_RECT_F(
-                                glyphX + glyph.OffsetX,
-                                glyphBaseline + glyph.OffsetY,
-                                glyphX + glyph.OffsetX + glyph.Width,
-                                glyphBaseline + glyph.OffsetY + glyph.Height);
-                            var source = new D2D_RECT_F(0, 0, glyph.Width, glyph.Height);
-                            _targetNative!.FillOpacityMask(
-                                glyph.Bitmap!.Object,
-                                nativeBrush.Object,
-                                D2D1_OPACITY_MASK_CONTENT.D2D1_OPACITY_MASK_CONTENT_TEXT_NATURAL,
-                                (IntPtr)(&destination),
-                                (IntPtr)(&source));
+                            WhiteSpace = TextWhiteSpaceMode.Nowrap, Direction = cluster.Direction,
+                            TextTransform = text.TextTransform, LineHeight = text.LineHeight
+                        };
+                        var baseline = new Point(origin.X + cluster.BaselineOrigin.X, y + cluster.BaselineOrigin.Y);
+                        if (DirectWriteTextLayoutProvider.Shared.TryDraw(colorText, _targetNative!, baseline,
+                            nativeBrush.Object, atBaseline: true))
+                        {
+                            i += cluster.GlyphCount - 1;
+                            continue;
                         }
                     }
-                    finally
-                    {
-                        if (glyph?.IsTransient == true) glyph.Dispose();
-                    }
-                    x += visualRune.Advance;
+                    var glyph = GetOrCreateGlyph(text.Font, default, positioned.Face, positioned.Index);
+                    DrawGlyph(glyph, nativeBrush.Object, origin.X + positioned.Origin.X, y + positioned.Origin.Y, snap: false);
                 }
+            }
+            else
+            {
+                DrawPortableText(text, origin, nativeBrush.Object);
             }
         }
         finally
@@ -545,6 +538,45 @@ internal sealed unsafe class Direct2DRenderContext :
         _factory.Dispose();
         _glyphRasterizer.Clear();
         _bitmapUploadBuffer = null;
+    }
+
+    private void DrawPortableText(TextLayout text, Point origin, ID2D1Brush brush)
+    {
+        var prepared = _textPreparationCache.Get(text);
+        var visualLines = prepared == null ? text.GetPortableVisualLines() : null;
+        var lineCount = prepared?.Lines.Count ?? visualLines!.Count;
+        var lineHeight = prepared?.LineHeight ?? TextMetrics.GetLineHeight(text.Font, text.LineHeight);
+        var baselineOffset = prepared?.BaselineOffset ?? TextMetrics.GetBaselineOffset(text.Font, lineHeight);
+        for (var lineIndex = 0; lineIndex < lineCount; lineIndex++)
+        {
+            var width = prepared?.Lines[lineIndex].Width ?? visualLines![lineIndex].Width;
+            var x = text.GetLineOriginX(origin.X, lineIndex, width);
+            var baseline = origin.Y + lineIndex * lineHeight + baselineOffset;
+            foreach (var visualRune in prepared?.GetVisualRunes(lineIndex) ?? visualLines![lineIndex].Runes)
+            {
+                DrawGlyph(GetOrCreateGlyph(text.Font, visualRune.Glyph), brush, x, baseline);
+                x += visualRune.Advance;
+            }
+        }
+    }
+
+    private void DrawGlyph(CachedGlyph? glyph, ID2D1Brush brush, float x, float baseline, bool snap = true)
+    {
+        try
+        {
+            if (glyph is not { Width: > 0, Height: > 0 }) return;
+            var left = (snap ? SnapTextCoordinate(x, _currentTransform.M31) : x) + glyph.OffsetX;
+            var top = (snap ? SnapTextCoordinate(baseline, _currentTransform.M32) : baseline) + glyph.OffsetY;
+            var destination = new D2D_RECT_F(left, top, left + glyph.Width, top + glyph.Height);
+            var source = new D2D_RECT_F(0, 0, glyph.Width, glyph.Height);
+            _targetNative!.FillOpacityMask(glyph.Bitmap!.Object, brush,
+                D2D1_OPACITY_MASK_CONTENT.D2D1_OPACITY_MASK_CONTENT_TEXT_NATURAL,
+                (IntPtr)(&destination), (IntPtr)(&source));
+        }
+        finally
+        {
+            if (glyph?.IsTransient == true) glyph.Dispose();
+        }
     }
 
     private void EnsureDrawing()
@@ -979,22 +1011,24 @@ internal sealed unsafe class Direct2DRenderContext :
         return cached;
     }
 
-    private CachedGlyph? GetOrCreateGlyph(Font font, char character)
+    private CachedGlyph? GetOrCreateGlyph(Font font, Rune character, FontEntry? face = null, ushort glyphIndex = 0)
     {
-        var physicalSize = font.Size * _dpiScale;
+        var physicalSize = (face == null ? font.Size : Math.Max(1, font.Size)) * _dpiScale;
         var key = new GlyphCacheKey(
             font.Family,
             physicalSize,
             font.Weight,
             font.Style,
             character,
-            FontCollection.Shared.IsCustomFamily(font.Family) ? FontCollection.Shared.CustomGeneration : 0);
+            font.UseLiteralFamily, string.Join('\0', font.FallbackFamilies), Square.Text.FontManager.Instance.DefaultFallbackFamilies,
+            FontCollection.Shared.CustomGeneration, face, glyphIndex);
         if (_glyphCache.TryGetValue(key, out var cached))
         {
             TouchGlyph(cached);
             return cached;
         }
-        var rasterized = _glyphRasterizer.Rasterize(font.WithSize(physicalSize), character);
+        var rasterized = face == null ? _glyphRasterizer.Rasterize(font.WithSize(physicalSize), character)
+            : OpenTypeTextLayoutProvider.Shared.Rasterize(face, glyphIndex, physicalSize);
         if (rasterized == null) return null;
         if (rasterized.Width == 0 || rasterized.Height == 0)
         {
@@ -1229,16 +1263,6 @@ internal sealed unsafe class Direct2DRenderContext :
             Math.Max(1, (int)MathF.Ceiling(_canvasSize.Width * _dpiScale)),
             Math.Max(1, (int)MathF.Ceiling(_canvasSize.Height * _dpiScale)));
 
-    private static float GetTextAlignmentOffset(TextLayout text, float lineWidth)
-        => !float.IsFinite(text.MaxSize.Width) || text.MaxSize.Width <= lineWidth
-            ? 0
-            : text.Alignment switch
-            {
-                TextAlignment.Center => (text.MaxSize.Width - lineWidth) / 2f,
-                TextAlignment.Right => text.MaxSize.Width - lineWidth,
-                _ => 0f
-            };
-
     private float SnapTextCoordinate(float value, float translation)
     {
         if (_currentTransform.M11 != 1f || _currentTransform.M22 != 1f ||
@@ -1367,8 +1391,13 @@ internal sealed unsafe class Direct2DRenderContext :
         float Size,
         FontWeight Weight,
         FontStyle Style,
-        char Character,
-        int FontGeneration);
+        Rune Character,
+        bool UseLiteralFamily,
+        string FallbackFamilies,
+        IReadOnlyList<string> DefaultFallbackFamilies,
+        int FontGeneration,
+        FontEntry? Face,
+        ushort Index);
 
     /// <summary>纯色画刷的完整浮点颜色；叶子透明度保留原始浮点alpha。</summary>
     private readonly record struct BrushColor(float R, float G, float B, float A);

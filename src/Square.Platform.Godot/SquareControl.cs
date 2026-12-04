@@ -177,19 +177,18 @@ public partial class SquareControl : GControl
         FocusEntered -= HandleFocusEntered;
         FocusExited -= HandleFocusExited;
         if (_subscribedViewport != null)
-        {
             _subscribedViewport.SizeChanged -= HandleResized;
-            _subscribedViewport = null;
-        }
         if (_subscribedWindow != null)
         {
             _subscribedWindow.FocusEntered -= HandleWindowFocusEntered;
             _subscribedWindow.FocusExited -= HandleWindowFocusExited;
             _subscribedWindow.DpiChanged -= HandleResized;
             _subscribedWindow.VisibilityChanged -= HandleVisibilityChanged;
-            _subscribedWindow.SizeChanged -= HandleResized;
+            if (!ReferenceEquals(_subscribedWindow, _subscribedViewport))
+                _subscribedWindow.SizeChanged -= HandleResized;
             _subscribedWindow = null;
         }
+        _subscribedViewport = null;
     }
 
     private void HandleResized()

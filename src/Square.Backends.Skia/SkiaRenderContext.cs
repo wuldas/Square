@@ -118,7 +118,8 @@ internal sealed class SkiaRenderContext : IRenderContext, IDpiResizableRenderCon
         using var paint = CreatePaint(solid, SKPaintStyle.Fill);
         paint.IsDither = true;
         var provider = SkiaRegistration.TextMetricsProvider;
-        using var scope = TextLayoutProviderContext.Current is { } current && !ReferenceEquals(current, provider)
+        using var scope = TextLayoutProviderContext.Current is { } current && !ReferenceEquals(current, provider) &&
+            text.TryGetAuthoritativeSnapshot(out _)
             ? TextLayoutProviderContext.Suppress() : null;
         if (!ReferenceEquals(TextLayoutProviderContext.Current, provider) ||
             !provider.TryDraw(text, _canvas, origin, paint, _dpiScale))

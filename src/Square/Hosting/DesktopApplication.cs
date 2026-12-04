@@ -254,7 +254,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         }
     }
 
-    internal void PrepareSession()
+    internal void PrepareSession(ITextLayoutProviderSource? hostTextLayout = null)
     {
         if (_sessionPrepared) return;
         _sessionPrepared = true;
@@ -266,10 +266,11 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         BackendRegistration.RegisterDefaults();
         Square.Controls.ControlRegistration.RegisterDefaults();
         var renderBackend = MainWindow.RenderBackend;
-        _textLayoutScope = RenderBackendRegistry.TryGet(renderBackend, out var registeredFactory) &&
-            registeredFactory is ITextLayoutProviderSource source
-                ? TextLayoutProviderContext.Push(source.TextLayoutProvider)
-                : null;
+        var provider = hostTextLayout?.TextLayoutProvider;
+        if (provider == null && RenderBackendRegistry.TryGet(renderBackend, out var registeredFactory) &&
+            registeredFactory is ITextLayoutProviderSource source)
+            provider = source.TextLayoutProvider;
+        _textLayoutScope = provider == null ? null : TextLayoutProviderContext.Push(provider);
 
         MainWindow.RegisterGlobalCssScope(_root);
         _document.Build();
@@ -868,7 +869,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
                 }
 
                 // Fallback: re-render the display tree into a software capture context.
-                using var textLayoutScope = TextLayoutProviderContext.Suppress();
+                using var textLayoutScope = TextLayoutProviderContext.Push(Square.Text.OpenTypeTextLayoutProvider.Shared);
                 using var captureContext = new RenderBackendFactory().CreateContext(new RenderContextCreateInfo
                 {
                     CanvasSize = _host!.ClientSize,

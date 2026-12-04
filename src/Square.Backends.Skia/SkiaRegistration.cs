@@ -8,7 +8,6 @@ public static class SkiaRegistration
 
     public static void Register()
     {
-        TextMetrics.RegisterProvider(TextMetricsProvider);
         RenderBackendRegistry.Register(new SkiaBackendFactory());
     }
 }

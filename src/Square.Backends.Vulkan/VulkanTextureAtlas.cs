@@ -38,6 +38,7 @@ internal sealed unsafe class VulkanTextureAtlas : IDisposable
     private int _rowHeight = 0;
 
     public DescriptorSet DescriptorSet { get; private set; }
+    internal ulong LastGlyphSubmission { get; set; }
 
     /// <summary>UV rect fixed at the center of the 1x1 white pixel at (0,0).</summary>
     public static readonly (float U0, float V0, float U1, float V1) WhitePixelUV =
@@ -76,24 +77,24 @@ internal sealed unsafe class VulkanTextureAtlas : IDisposable
 
     /// <summary>Allocate a region in the atlas. Returns (x, y) pixel position.</summary>
     public (int X, int Y) Allocate(int width, int height)
+        => TryAllocate(width, height, out var region) ? region : throw new VulkanException("Texture atlas is full.");
+
+    internal bool TryAllocate(int width, int height, out (int X, int Y) region)
     {
         if (width <= 0 || height <= 0 || width > AtlasWidth || height > AtlasHeight)
             throw new ArgumentOutOfRangeException(nameof(width), "Atlas regions must have positive dimensions within the atlas bounds.");
-        if (_cursorX + width > AtlasWidth)
-        {
-            _cursorX = 1;
-            _cursorY += _rowHeight + 1;
-            _rowHeight = 0;
-        }
-        if (_cursorY + height > AtlasHeight)
-            throw new VulkanException("Texture atlas is full.");
-
-        var x = _cursorX;
-        var y = _cursorY;
-        _cursorX += width + 1;
-        _rowHeight = Math.Max(_rowHeight, height);
-        return (x, y);
+        var newRow = _cursorX + width > AtlasWidth;
+        var x = newRow ? 0 : _cursorX;
+        var y = newRow ? _cursorY + _rowHeight + 1 : _cursorY;
+        region = (x, y);
+        if (y + height > AtlasHeight) return false;
+        _cursorX = x + width + 1;
+        _cursorY = y;
+        _rowHeight = newRow ? height : Math.Max(_rowHeight, height);
+        return true;
     }
+
+    internal void ResetGlyphPage() => _cursorX = _cursorY = _rowHeight = 0;
 
     /// <summary>Write RGBA pixel data into atlas at given position.</summary>
     public void WriteRegion(int x, int y, int width, int height, ReadOnlySpan<byte> rgbaPixels)

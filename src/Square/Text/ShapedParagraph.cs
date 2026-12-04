@@ -1,38 +1,51 @@
 using System.Globalization;
 using System.Text;
 using HarfBuzzSharp;
-using SkiaSharp;
 using Square.Graphics;
 using Buffer = HarfBuzzSharp.Buffer;
+using Font = Square.Graphics.Font;
 
-namespace Square.Backends.Skia;
+namespace Square.Text;
 
-internal sealed class SkiaParagraph : ITextLayoutSnapshot
+internal interface IShapingFontSource<TFace> where TFace : class
 {
+    TFace? ResolveTypeface(Font font, ReadOnlySpan<char> grapheme);
+    HarfBuzzSharp.Font? GetShaper(TFace face);
+    bool HasColorGlyphs(TFace face) => false;
+    void GetGlyphBounds(TFace face, float size, ReadOnlySpan<ushort> glyphs, Span<Rect> bounds);
+}
+
+internal readonly record struct PositionedGlyph<TFace>(TFace Face, ushort Index, Point Origin) where TFace : class;
+
+internal readonly record struct ColorGlyphCluster(int FirstGlyph, int GlyphCount, int Start, int End,
+    Point BaselineOrigin, BidiDirection Direction);
+
+internal sealed class ShapedParagraph<TFace> : ITextLayoutSnapshot where TFace : class
+{
+    // SkiaSharp 4.150.1, SKShaper.cs:26-29, 74-95. Convert the 512-unit OpenType positions to y-down CSS pixels.
+    internal const int ShapingScale = 512;
     private static readonly Feature[] DisableLigatures = [Feature.Parse("liga=0")];
-    private SKTextBlob? _blob;
     private readonly float[] _lineOrigins;
 
-    private SkiaParagraph(Size size, Rect inkBounds, TextLayoutLine[] lines, float[] lineOrigins, SKTextBlob? blob)
-        => (Size, InkBounds, Lines, _lineOrigins, _blob) = (size, inkBounds, lines, lineOrigins, blob);
+    private ShapedParagraph(Size size, Rect inkBounds, TextLayoutLine[] lines, float[] lineOrigins,
+        List<PositionedGlyph<TFace>> glyphs, List<ColorGlyphCluster> colorClusters)
+        => (Size, InkBounds, Lines, _lineOrigins, Glyphs, ColorClusters) =
+            (size, inkBounds, lines, lineOrigins, glyphs, colorClusters);
 
     public Size Size { get; }
     public Rect InkBounds { get; }
     public IReadOnlyList<TextLayoutLine> Lines { get; }
+    internal IReadOnlyList<PositionedGlyph<TFace>> Glyphs { get; }
+    internal IReadOnlyList<ColorGlyphCluster> ColorClusters { get; }
 
-    internal void Draw(SKCanvas canvas, Point origin, SKPaint paint, float dpiScale)
+    internal float SnapOriginY(float originY, float dpiScale)
     {
-        if (_blob == null) return;
         // Snap the paragraph's first baseline as a unit. Keep shaped offsets (including marks) fractional.
         var baseline = Lines[0].Baseline;
-        var y = MathF.Round((origin.Y + baseline) * dpiScale) / dpiScale - baseline;
-        canvas.DrawText(_blob, origin.X, y, paint);
+        return MathF.Round((originY + baseline) * dpiScale) / dpiScale - baseline;
     }
 
-    // The provider owns the native blob. Published snapshots keep their managed geometry after eviction.
-    internal void ReleaseBlob() { _blob?.Dispose(); _blob = null; }
-
-    internal static SkiaParagraph? Shape(TextLayout layout, SkiaTextMetricsProvider provider, FontMetrics metrics)
+    internal static ShapedParagraph<TFace>? Shape(TextLayout layout, IShapingFontSource<TFace> provider, FontMetrics metrics)
     {
         var tokens = TextWrapping.CreateTokens(layout.Text, layout.WrappingOptions, static (_, _) => 0);
         var clusters = new List<Cluster>(tokens.Count);
@@ -53,7 +66,8 @@ internal sealed class SkiaParagraph : ITextLayoutSnapshot
             layout.WrappingOptions);
         var lineHeight = TextMetrics.GetLineHeight(layout.Font, layout.LineHeight);
         var baseline = TextMetrics.GetBaselineOffset(metrics, lineHeight);
-        using var builder = new SKTextBlobBuilder();
+        var glyphs = new List<PositionedGlyph<TFace>>(tokens.Count);
+        var colorClusters = new List<ColorGlyphCluster>();
         var lines = new TextLayoutLine[ranges.Count];
         var origins = new float[ranges.Count];
         var ink = Rect.Empty;
@@ -69,17 +83,17 @@ internal sealed class SkiaParagraph : ITextLayoutSnapshot
             visual.Sort(CompareVisualOrder);
             var x = origins[i] = layout.GetLineOriginX(0, i, range.Width);
             var top = i * lineHeight;
-            var boxes = PositionLine(visual, builder, layout.Font.Size, x, top, lineHeight, baseline,
+            var boxes = PositionLine(visual, glyphs, colorClusters, x, top, lineHeight, baseline,
                 layout.LetterSpacing, ref ink);
             lines[i] = new TextLayoutLine(range.StartOffset, range.EndOffset, range.Width, lineHeight, baseline, boxes)
                 { Top = top };
             width = Math.Max(width, range.Width + layout.GetLineIndent(i));
         }
         if (ranges.Count > paragraphCount) width = layout.MaxSize.Width;
-        return new SkiaParagraph(new Size(width, lines.Length * lineHeight), ink, lines, origins, builder.Build());
+        return new ShapedParagraph<TFace>(new Size(width, lines.Length * lineHeight), ink, lines, origins, glyphs, colorClusters);
     }
 
-    private static bool ShapeParagraph(TextLayout layout, SkiaTextMetricsProvider provider,
+    private static bool ShapeParagraph(TextLayout layout, IShapingFontSource<TFace> provider,
         IReadOnlyList<TextWrapToken> tokens, int start, int end, List<Cluster> clusters)
     {
         var builder = new StringBuilder(end - start);
@@ -101,14 +115,20 @@ internal sealed class SkiaParagraph : ITextLayoutSnapshot
         }
 
         var graphemeAt = new int[text.Length];
+        // Long Latin paragraphs usually reuse a small alphabet in the same font and fallback list.
+        var asciiFaces = text.Length >= 128 ? new TFace?[128] : null;
         var runStart = 0;
-        SKTypeface? face = null;
+        TFace? face = null;
         var script = Script.Common;
         for (var offset = 0; offset < text.Length;)
         {
             var length = StringInfo.GetNextTextElementLength(text.AsSpan(offset));
             Array.Fill(graphemeAt, offset, offset, length);
-            var nextFace = provider.ResolveTypeface(layout.Font, text.AsSpan(offset, length));
+            var grapheme = text.AsSpan(offset, length);
+            var nextFace = asciiFaces != null && length == 1 && char.IsAscii(grapheme[0])
+                ? asciiFaces[grapheme[0]] ??= provider.ResolveTypeface(layout.Font, grapheme)
+                : provider.ResolveTypeface(layout.Font, grapheme);
+            if (nextFace == null) return false;
             var nextScript = UnicodeFunctions.Default.GetScript(Rune.GetRuneAt(text, offset).Value);
             if (face != null && (nextFace != face || runAt[offset] != runAt[runStart] ||
                 IsSpecificScript(nextScript) && IsSpecificScript(script) && !nextScript.Equals(script)))
@@ -134,8 +154,7 @@ internal sealed class SkiaParagraph : ITextLayoutSnapshot
             buffer.Direction = direction == BidiDirection.Rtl ? Direction.RightToLeft : Direction.LeftToRight;
             buffer.GuessSegmentProperties();
             shaper.Shape(buffer, layout.LetterSpacing > 0 ? DisableLigatures : []);
-            using var font = SkiaTextMetricsProvider.CreateFont(face!, layout.Font.Size);
-            ReadGlyphClusters(buffer, font, face!, graphemeAt, source, limit, order, direction, layout, clusters);
+            ReadGlyphClusters(buffer, provider, face!, graphemeAt, source, limit, order, direction, layout, clusters);
             return true;
         }
     }
@@ -143,14 +162,14 @@ internal sealed class SkiaParagraph : ITextLayoutSnapshot
     private static bool IsSpecificScript(Script script) =>
         !script.Equals(Script.Common) && !script.Equals(Script.Inherited) && !script.Equals(Script.Unknown);
 
-    private static void ReadGlyphClusters(Buffer buffer, SKFont font, SKTypeface face, int[] graphemeAt,
+    private static void ReadGlyphClusters(Buffer buffer, IShapingFontSource<TFace> provider, TFace face, int[] graphemeAt,
         List<TextWrapToken> source, int runEnd, int visualOrder, BidiDirection direction, TextLayout layout,
         List<Cluster> clusters)
     {
         var infos = buffer.GetGlyphInfoSpan();
         var positions = buffer.GetGlyphPositionSpan();
-        var run = new GlyphRun(face, new ushort[infos.Length], new SKPoint[infos.Length], new SKRect[infos.Length]);
-        var scale = font.Size / SkiaTextMetricsProvider.ShapingScale;
+        var run = new GlyphRun(face, provider.HasColorGlyphs(face), new ushort[infos.Length], new Point[infos.Length], new Rect[infos.Length]);
+        var scale = Math.Max(1, layout.Font.Size) / ShapingScale;
         var firstCluster = clusters.Count;
         var previousStart = runEnd;
         for (var i = 0; i < infos.Length;)
@@ -162,7 +181,7 @@ internal sealed class SkiaParagraph : ITextLayoutSnapshot
             {
                 var position = positions[i];
                 run.Glyphs[i] = (ushort)infos[i].Codepoint;
-                run.Offsets[i] = new SKPoint(advance + position.XOffset * scale, -position.YOffset * scale);
+                run.Offsets[i] = new Point(advance + position.XOffset * scale, -position.YOffset * scale);
                 advance += position.XAdvance * scale;
                 i++;
             } while (i < infos.Length && graphemeAt[infos[i].Cluster] == start);
@@ -175,7 +194,7 @@ internal sealed class SkiaParagraph : ITextLayoutSnapshot
             token = token with { End = source[end - 1].End, Advance = Math.Max(0, advance) };
             clusters.Add(new Cluster(token, run, firstGlyph, i - firstGlyph, visualOrder, direction));
         }
-        font.GetGlyphWidths(run.Glyphs, Span<float>.Empty, run.Bounds, null);
+        provider.GetGlyphBounds(face, layout.Font.Size, run.Glyphs, run.Bounds);
         if (direction == BidiDirection.Rtl) clusters.Reverse(firstCluster, clusters.Count - firstCluster);
     }
 
@@ -186,43 +205,33 @@ internal sealed class SkiaParagraph : ITextLayoutSnapshot
         return a.Direction == BidiDirection.Rtl ? b.Token.Start.CompareTo(a.Token.Start) : a.Token.Start.CompareTo(b.Token.Start);
     }
 
-    private static TextLayoutCluster[] PositionLine(List<Cluster> visual, SKTextBlobBuilder builder, float size,
-        float x, float top, float height, float baseline, float letterSpacing, ref Rect ink)
+    private static TextLayoutCluster[] PositionLine(List<Cluster> visual, List<PositionedGlyph<TFace>> glyphs,
+        List<ColorGlyphCluster> colorClusters, float x, float top, float height, float baseline, float letterSpacing, ref Rect ink)
     {
         var boxes = new TextLayoutCluster[visual.Count];
-        for (var i = 0; i < visual.Count;)
+        for (var i = 0; i < visual.Count; i++)
         {
-            var face = visual[i].Run!.Face;
-            var limit = i;
-            var count = 0;
-            while (limit < visual.Count && visual[limit].Run!.Face == face) count += visual[limit++].GlyphCount;
-            using var font = SkiaTextMetricsProvider.CreateFont(face, size);
-            var buffer = builder.AllocatePositionedRun(font, count);
-            var glyphs = buffer.Glyphs;
-            var points = buffer.Positions;
-            var output = 0;
-            for (; i < limit; i++)
+            var cluster = visual[i];
+            var token = cluster.Token;
+            var run = cluster.Run!;
+            if (run.HasColorGlyphs)
+                colorClusters.Add(new ColorGlyphCluster(glyphs.Count, cluster.GlyphCount, token.Start, token.End,
+                    new Point(x + letterSpacing / 2, top + baseline), cluster.Direction));
+            var clusterInk = Rect.Empty;
+            for (var glyphIndex = cluster.FirstGlyph; glyphIndex < cluster.FirstGlyph + cluster.GlyphCount; glyphIndex++)
             {
-                var cluster = visual[i];
-                var token = cluster.Token;
-                var run = cluster.Run!;
-                var clusterInk = Rect.Empty;
-                for (var g = cluster.FirstGlyph; g < cluster.FirstGlyph + cluster.GlyphCount; g++)
-                {
-                    var offset = run.Offsets[g];
-                    var point = new SKPoint(x + letterSpacing / 2 + offset.X, top + baseline + offset.Y);
-                    glyphs[output] = run.Glyphs[g];
-                    points[output++] = point;
-                    var bounds = run.Bounds[g];
-                    if (bounds.IsEmpty) continue;
-                    var rect = new Rect(point.X + bounds.Left, point.Y + bounds.Top, bounds.Width, bounds.Height);
-                    clusterInk = clusterInk.IsEmpty ? rect : Rect.Union(clusterInk, rect);
-                }
-                if (!clusterInk.IsEmpty) ink = ink.IsEmpty ? clusterInk : Rect.Union(ink, clusterInk);
-                boxes[i] = new TextLayoutCluster(token.Start, token.End, token.Rune,
-                    new Rect(x, top, token.Advance, height), cluster.Direction) { InkBounds = clusterInk };
-                x += token.Advance;
+                var offset = run.Offsets[glyphIndex];
+                var point = new Point(x + letterSpacing / 2 + offset.X, top + baseline + offset.Y);
+                glyphs.Add(new PositionedGlyph<TFace>(run.Face, run.Glyphs[glyphIndex], point));
+                var bounds = run.Bounds[glyphIndex];
+                if (bounds.IsEmpty) continue;
+                var rect = bounds.Offset(point.X, point.Y);
+                clusterInk = clusterInk.IsEmpty ? rect : Rect.Union(clusterInk, rect);
             }
+            if (!clusterInk.IsEmpty) ink = ink.IsEmpty ? clusterInk : Rect.Union(ink, clusterInk);
+            boxes[i] = new TextLayoutCluster(token.Start, token.End, token.Rune,
+                new Rect(x, top, token.Advance, height), cluster.Direction) { InkBounds = clusterInk };
+            x += token.Advance;
         }
         return boxes;
     }
@@ -303,7 +312,7 @@ internal sealed class SkiaParagraph : ITextLayoutSnapshot
         return rects;
     }
 
-    private sealed record GlyphRun(SKTypeface Face, ushort[] Glyphs, SKPoint[] Offsets, SKRect[] Bounds);
+    private sealed record GlyphRun(TFace Face, bool HasColorGlyphs, ushort[] Glyphs, Point[] Offsets, Rect[] Bounds);
     private readonly record struct Cluster(TextWrapToken Token, GlyphRun? Run, int FirstGlyph, int GlyphCount,
         int VisualRun, BidiDirection Direction);
 }

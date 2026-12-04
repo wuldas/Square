@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text;
 using Square.Backends;
 using Square.Backends.Skia;
 using Square.Backends.Vulkan;
@@ -7,6 +8,7 @@ using Square.Graphics;
 using Square.Graphics.Codecs;
 using Square.Rendering;
 #if PLATFORM_WIN32
+using Square.Hosting;
 using Square.Platform;
 using Square.Platform.Win32;
 #endif
@@ -18,22 +20,16 @@ internal static class SquareCapture
     public static async Task<CaptureReport> CaptureAsync(
         string backend,
         FontComparisonManifest manifest,
-        string outputDirectory)
+        string outputDirectory,
+        bool shapeText = false)
     {
         Directory.CreateDirectory(outputDirectory);
         var screenshotDirectory = Path.Combine(outputDirectory, "cases");
         Directory.CreateDirectory(screenshotDirectory);
         if (backend.Equals("Vulkan", StringComparison.OrdinalIgnoreCase))
-            return await CaptureVulkanAsync(manifest, outputDirectory, screenshotDirectory);
+            return await CaptureVulkanAsync(manifest, outputDirectory, screenshotDirectory, shapeText);
         var factory = CreateFactory(backend);
-        if (backend.Equals("Skia", StringComparison.OrdinalIgnoreCase))
-        {
-            using var registrationContext = factory.CreateContext(new RenderContextCreateInfo
-            {
-                CanvasSize = new Size(1, 1),
-                DpiScale = 1
-            });
-        }
+        using var textLayout = UseTextLayout(factory, shapeText);
         var captures = new List<CaseCapture>();
 
         foreach (var item in manifest.Cases)
@@ -139,6 +135,30 @@ internal static class SquareCapture
         return report;
     }
 
+    internal static IDisposable UseTextLayout(IRenderBackendFactory factory, bool shapeText = false)
+    {
+        if (factory is not ITextLayoutProviderSource source) return TextLayoutProviderContext.Suppress();
+        if (!shapeText && factory is not SkiaBackendFactory) return TextLayoutProviderContext.Suppress();
+        var provider = source.TextLayoutProvider;
+        // The Chromium calibration disables kerning and ligatures. Use the backend's metrics
+        // with portable placement for that comparison, just as the original fixtures did.
+        return TextLayoutProviderContext.Push(shapeText ? provider : new MetricsOnlyProvider(provider));
+    }
+
+    private sealed class MetricsOnlyProvider(ITextMetricsProvider metrics) : ITextLayoutProvider
+    {
+        public bool TryGetFontMetrics(Font font, out FontMetrics result) => metrics.TryGetFontMetrics(font, out result);
+
+        public bool TryGetGlyphMetrics(Font font, Rune rune, out GlyphMetrics result) =>
+            metrics.TryGetGlyphMetrics(font, rune, out result);
+
+        public bool TryCreateLayout(TextLayout layout, out ITextLayoutSnapshot? snapshot)
+        {
+            snapshot = null;
+            return false;
+        }
+    }
+
     private static IRenderBackendFactory CreateFactory(string backend) => backend.ToLowerInvariant() switch
     {
         "software" => new RenderBackendFactory(),
@@ -172,12 +192,15 @@ internal static class SquareCapture
     private static async Task<CaptureReport> CaptureVulkanAsync(
         FontComparisonManifest manifest,
         string outputDirectory,
-        string screenshotDirectory)
+        string screenshotDirectory,
+        bool shapeText)
     {
 #if PLATFORM_WIN32
         if (!string.Equals(Environment.GetEnvironmentVariable("SQUARE_VULKAN_READBACK"), "1", StringComparison.Ordinal))
             throw new InvalidOperationException("Vulkan font capture requires SQUARE_VULKAN_READBACK=1.");
-        RenderBackendRegistry.Register(new VulkanBackendFactory());
+        var factory = new VulkanBackendFactory();
+        RenderBackendRegistry.Register(factory);
+        using var layoutScope = UseTextLayout(factory, shapeText);
         var captures = new List<CaseCapture>();
         foreach (var item in manifest.Cases)
         {
@@ -203,18 +226,20 @@ internal static class SquareCapture
                 TextDecorationLines = ParseTextDecoration(item.TextDecoration)
             };
             var measured = layout.Measure();
-            var width = Math.Max(1, (int)MathF.Ceiling(item.Width ?? measured.Width));
-            var height = Math.Max(1, (int)MathF.Ceiling(measured.Height));
+            var width = item.Width ?? Math.Max(1, measured.Width);
+            var height = Math.Max(1, measured.Height);
             var canvasWidth = Math.Max(1, (int)MathF.Ceiling(item.ContainerWidth ?? width));
             var canvasHeight = Math.Max(1, (int)MathF.Ceiling(item.ContainerHeight ?? height));
-            var originX = item.ContainerWidth.HasValue ? Math.Max(0, (canvasWidth - width) / 2f) : 0;
-            var originY = item.ContainerHeight.HasValue ? Math.Max(0, (canvasHeight - height) / 2f) : 0;
+            var originX = item.ContainerWidth is { } containerWidth ? Math.Max(0, (containerWidth - width) / 2f) : 0;
+            var originY = item.ContainerHeight is { } containerHeight ? Math.Max(0, (containerHeight - height) / 2f) : 0;
             using var host = new Win32PlatformFactory().CreateHost(new PlatformHostCreateInfo
             {
                 Title = "Square font Vulkan conformance",
                 Width = canvasWidth,
                 Height = canvasHeight,
-                RenderBackend = "Vulkan"
+                RenderBackend = "Vulkan",
+                TitleStyle = TitleStyle.Hidden,
+                BorderStyle = BorderStyle.None
             });
             host.Show();
             using var context = host.CreateRenderContext();
@@ -259,7 +284,9 @@ internal static class SquareCapture
             Title = "Square layout Vulkan conformance",
             Width = canvasWidth,
             Height = canvasHeight,
-            RenderBackend = "Vulkan"
+            RenderBackend = "Vulkan",
+            TitleStyle = TitleStyle.Hidden,
+            BorderStyle = BorderStyle.None
         });
         host.Show();
         using var context = host.CreateRenderContext();

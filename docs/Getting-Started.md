@@ -137,6 +137,8 @@ dotnet build MyMobileApp/MyMobileApp.csproj -p:SquareTargetPlatform=Android
 
 Android 平台包及其依赖会从 NuGet.org 自动还原，无需自行打包。入口是 `Platforms/Android/MainActivity.cs`，复用同一个 `SquareProgram.CreateWindow()`；标题、ID、版本由 Android SDK 写入 Manifest。Android 仍是 Experimental，桌面不需要安装 Android workload。
 
+默认 Android 构建提供 Software、AndroidCanvas 和 Vulkan，依赖图不含 SkiaSharp。从 Square 源码构建时，可用 `-p:SquareEnableAndroidSkia=true` 加入 `AndroidSkia` 后端。该属性在构建 Square 项目时生效。
+
 开发时用 Android SDK 部署托管程序集并启动应用：`dotnet build MyMobileApp/MyMobileApp.csproj -t:Run -p:SquareTargetPlatform=Android`。默认 Debug APK 使用 Fast Deployment，不能只执行 `adb install` 就期望它独立运行；需要单独分发 APK 时应发布 Release 产物，或显式设置 `EmbedAssembliesIntoApk=true`。
 
 桌面 NativeAOT 使用标准 SDK 参数，不依赖仓库 Sample 的专用属性：

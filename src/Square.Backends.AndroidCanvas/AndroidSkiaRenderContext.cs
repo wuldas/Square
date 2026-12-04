@@ -2,6 +2,8 @@ using System.Numerics;
 using System.Runtime.InteropServices;
 using SkiaSharp;
 using Square.Graphics;
+using Square.Text;
+using Square.Text.Glyph;
 using SquareBitmap = Square.Graphics.Bitmap;
 using SquareColor = Square.Graphics.Color;
 using SquareImage = Square.Graphics.Image;
@@ -23,6 +25,7 @@ public interface IAndroidSkiaRenderContext
 internal sealed class AndroidSkiaRenderContext : IRenderContext, IDpiResizableRenderContext, IAndroidSkiaRenderContext
 {
     private readonly Dictionary<SquareBitmap, CachedBitmap> _imageCache = [];
+    private readonly Dictionary<FontEntry, SKTypeface> _typefaces = [];
     private SKPictureRecorder? _recorder;
     private SKCanvas? _recordingCanvas;
     private SKPicture? _picture;
@@ -134,8 +137,33 @@ internal sealed class AndroidSkiaRenderContext : IRenderContext, IDpiResizableRe
             IsAntialias = true,
             Color = ToSkColor(solid.Color)
         };
-        var lines = TextWrapping.Wrap(text.Text, text.MaxSize.Width, (_, rune) =>
-            TextLayout.MeasureRuneAdvance(rune, text.Font), text.WrappingOptions);
+        if (OpenTypeTextLayoutProvider.GetParagraph(text) is { } paragraph)
+        {
+            using var builder = new SKTextBlobBuilder();
+            var glyphs = paragraph.Glyphs;
+            for (var start = 0; start < glyphs.Count;)
+            {
+                var face = glyphs[start].Face;
+                var end = start + 1;
+                while (end < glyphs.Count && ReferenceEquals(glyphs[end].Face, face)) end++;
+                using var font = new SKFont(GetTypeface(face), Math.Max(1, text.Font.Size))
+                    { Subpixel = true, LinearMetrics = true };
+                var run = builder.AllocatePositionedRun(font, end - start);
+                for (var i = start; i < end; i++)
+                {
+                    var glyph = glyphs[i];
+                    run.Glyphs[i - start] = glyph.Index;
+                    run.Positions[i - start] = new SKPoint(glyph.Origin.X, glyph.Origin.Y);
+                }
+                start = end;
+            }
+            using var blob = builder.Build();
+            if (blob != null) _recordingCanvas!.DrawText(blob, origin.X, paragraph.SnapOriginY(origin.Y, _dpiScale), paint);
+            foreach (var decoration in text.GetDecorationRects(origin))
+                _recordingCanvas!.DrawRect(ToSkRect(decoration), paint);
+            return;
+        }
+        var lines = text.GetVisualLines();
         var lineHeight = TextMetrics.GetLineHeight(text.Font, text.LineHeight);
         var baselineOffset = TextMetrics.GetBaselineOffset(text.Font, lineHeight);
         for (var lineIndex = 0; lineIndex < lines.Count; lineIndex++)
@@ -144,7 +172,7 @@ internal sealed class AndroidSkiaRenderContext : IRenderContext, IDpiResizableRe
             var indent = text.GetLineIndent(lineIndex);
             var x = origin.X + indent + GetTextAlignmentOffset(text, line.Width + indent);
             var baseline = origin.Y + lineIndex * lineHeight + baselineOffset;
-            foreach (var visualRune in text.EnumerateVisualRunes(line))
+            foreach (var visualRune in line.Runes)
             {
                 using var font = CreateFont(text.Font, visualRune.Glyph.Value);
                 _recordingCanvas!.DrawText(visualRune.Glyph.ToString(), x, baseline, SKTextAlign.Left, font, paint);
@@ -230,6 +258,22 @@ internal sealed class AndroidSkiaRenderContext : IRenderContext, IDpiResizableRe
         _picture = null;
         foreach (var cached in _imageCache.Values) cached.Bitmap.Dispose();
         _imageCache.Clear();
+        ClearTypefaces();
+    }
+
+    private SKTypeface GetTypeface(FontEntry face)
+    {
+        if (_typefaces.TryGetValue(face, out var cached)) return cached;
+        if (_typefaces.Count >= 32) ClearTypefaces();
+        var bytes = face.GetData()!;
+        using var data = SKData.CreateCopy(bytes);
+        return _typefaces[face] = SKTypeface.FromData(data, face.GetFaceIndex(bytes));
+    }
+
+    private void ClearTypefaces()
+    {
+        foreach (var typeface in _typefaces.Values) typeface.Dispose();
+        _typefaces.Clear();
     }
 
     private void EnsureRecording()
@@ -472,9 +516,10 @@ public static class AndroidSkiaRegistration
     public static void Register() => RenderBackendRegistry.Register(new AndroidSkiaBackendFactory());
 }
 
-internal sealed class AndroidSkiaBackendFactory : IRenderBackendFactory
+internal sealed class AndroidSkiaBackendFactory : IRenderBackendFactory, ITextLayoutProviderSource
 {
     public string Name => "AndroidSkia";
+    public ITextLayoutProvider TextLayoutProvider => OpenTypeTextLayoutProvider.Shared;
 
     public IRenderContext CreateContext(RenderContextCreateInfo info)
     {

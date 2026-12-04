@@ -4,6 +4,7 @@ using Square.Backends.Godot;
 using Square.Graphics;
 using Square.Hosting;
 using Square.Platform;
+using Square.Text;
 using GControl = Godot.Control;
 using GSize = Godot.Vector2;
 using GVector2I = Godot.Vector2I;
@@ -11,7 +12,7 @@ using GVector2I = Godot.Vector2I;
 namespace Square.Platform.Godot;
 
 /// <summary>将 Godot Control 的外部主循环映射到 Square 平台宿主契约。</summary>
-internal sealed class GodotPlatformHost : IPlatformHost
+internal sealed class GodotPlatformHost : IPlatformHost, ITextLayoutProviderSource
 {
     private readonly GControl _target;
     private readonly PlatformHostCreateInfo _createInfo;
@@ -32,6 +33,7 @@ internal sealed class GodotPlatformHost : IPlatformHost
     }
 
     public Size ClientSize => _clientSize;
+    public ITextLayoutProvider TextLayoutProvider => OpenTypeTextLayoutProvider.Shared;
     public float DpiScale => _dpiScale;
     public bool IsRunning => _running;
     public AppWindowState State => AppWindowState.Normal;
