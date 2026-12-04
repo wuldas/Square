@@ -31,6 +31,7 @@ public sealed class StyleAccessor
     internal void InvalidateSelectorSiblings() => _selectorSiblings = null;
 
     internal long ScrollStyleRevision => _scrollStyleRevision;
+    internal long ComputedStyleRevision { get; private set; }
 
     internal bool IsDisplayNone => _displayNone ??=
         string.Equals(Get("display")?.Trim(), "none", StringComparison.OrdinalIgnoreCase);
@@ -735,6 +736,7 @@ public sealed class StyleAccessor
 
     internal void ClearComputedStylesRecursive()
     {
+        ComputedStyleRevision++;
         _scrollStyleRevision++;
         _displayNone = null;
         _computedStyles?.Clear();
@@ -745,6 +747,7 @@ public sealed class StyleAccessor
 
     private void RemoveComputedStyle(string property)
     {
+        ComputedStyleRevision++;
         if (property == "display") _displayNone = null;
         if (property is "display" or "overflow" or "overflow-x" or "overflow-y" or "scrollbar-width" or "scrollbar-gutter")
             _scrollStyleRevision++;

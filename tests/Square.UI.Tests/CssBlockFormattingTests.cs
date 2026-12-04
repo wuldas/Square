@@ -62,6 +62,44 @@ public class CssBlockFormattingTests
     }
 
     [Fact]
+    public void RepeatedBlockLayoutUsesCurrentStyleFontAndSizeBases()
+    {
+        var layout = new LayoutEngine();
+        var root = new View();
+        root.Style.CssText = "display:block; font-size:10px";
+        var parent = new View();
+        parent.Style.CssText = "display:block; width:200px; font-size:12px";
+        var child = new View();
+        child.Style.CssText = "display:block; width:50%; height:2em; padding-left:1rem; padding-top:1vh; margin-left:5vw";
+        root.Children.Add(parent);
+        parent.Children.Add(child);
+
+        void Check(Size viewport, Rect expected)
+        {
+            layout.MeasureAndArrange(root, viewport);
+            Assert.Equal(expected, child.Geometry);
+        }
+
+        var size = new Size(400, 100);
+        Check(size, new Rect(20, 0, 110, 25));
+        Check(size, new Rect(20, 0, 110, 25));
+        parent.Style.Set("width", "160px");
+        Check(size, new Rect(20, 0, 90, 25));
+        parent.Style.Set("font-size", "16px");
+        Check(size, new Rect(20, 0, 90, 33));
+        root.Style.Set("font-size", "20px");
+        Check(size, new Rect(20, 0, 100, 33));
+        size = new Size(600, 200);
+        Check(size, new Rect(30, 0, 100, 34));
+        child.Style.Set("width", "var(--box-width, 30px)");
+        Check(size, new Rect(30, 0, 50, 34));
+        child.Style.Set("--box-width", "40px");
+        Check(size, new Rect(30, 0, 60, 34));
+        child.Style.Remove("--box-width");
+        Check(size, new Rect(30, 0, 50, 34));
+    }
+
+    [Fact]
     public void InspectionBoxModelUsesAsymmetricCssEdges()
     {
         var root = new View();

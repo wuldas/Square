@@ -1,5 +1,6 @@
 using System.Runtime.CompilerServices;
 using Square.Graphics;
+using Square.Rendering;
 
 namespace Square.UI;
 
@@ -8,6 +9,7 @@ internal sealed class ElementLayoutData
     public Size CssDesiredSize { get; set; }
     public IReadOnlyList<TextLayoutFragment>? CssTextFragments { get; set; }
     public bool IsFixedRoot { get; set; }
+    internal LayoutEngine.CssBoxCache? NormalFlowBox { get; set; }
 }
 
 internal readonly record struct TextLayoutFragment(

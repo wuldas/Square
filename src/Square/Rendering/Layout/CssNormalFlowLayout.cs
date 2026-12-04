@@ -1111,10 +1111,15 @@ public sealed partial class LayoutEngine
     {
         var em = GetFontSize(element);
         var rem = GetRootFontSize(element);
+        var inputs = new CssBoxInputs(element.Style.ComputedStyleRevision, parentWidth, parentHeight, em, rem,
+            _viewportWidth, _viewportHeight);
+        var layout = ElementLayoutStore.Get(element);
+        var cache = layout.NormalFlowBox;
+        if (cache != null && cache.Inputs == inputs) return cache.Box;
         var padding = ResolvePadding(element, parentWidth, parentHeight, em, rem);
         var margin = ResolveEdges(element, "margin", parentWidth, parentHeight, em, rem, true);
         var border = ResolveEdges(element, "border", parentWidth, parentHeight, em, rem, false);
-        return new CssBox(
+        var box = new CssBox(
             ParseLength(element.Style.Get("width"), parentWidth, parentHeight, em, rem),
             ParseLength(element.Style.Get("height"), parentHeight, parentHeight, em, rem),
             ParseLength(element.Style.Get("min-height"), parentHeight, parentHeight, em, rem),
@@ -1124,6 +1129,10 @@ public sealed partial class LayoutEngine
             margin.TopAuto, margin.RightAuto, margin.BottomAuto, margin.LeftAuto,
             border.Top, border.Right, border.Bottom, border.Left,
             !string.Equals(element.Style.Get("box-sizing")?.Trim(), "border-box", StringComparison.OrdinalIgnoreCase));
+        cache ??= layout.NormalFlowBox = new CssBoxCache();
+        cache.Inputs = inputs;
+        cache.Box = box;
+        return box;
     }
 
     private static BoxEdges ResolveEdges(Element element, string prefix, float parentWidth, float parentHeight,
@@ -1220,7 +1229,16 @@ public sealed partial class LayoutEngine
         public static CssInlinePiece LineBreak(Element element, List<Element>? ancestors = null) =>
             new(element, null, 0, 0, 0, 0, 0, 0, 0, false, true, true, true, ancestors);
     }
-    private readonly record struct CssBox(float Width, float Height, float MinHeight, float MaxHeight,
+    internal sealed class CssBoxCache
+    {
+        public CssBoxInputs Inputs;
+        public CssBox Box;
+    }
+
+    internal readonly record struct CssBoxInputs(long StyleRevision, float ParentWidth, float ParentHeight,
+        float Em, float Rem, float ViewportWidth, float ViewportHeight);
+
+    internal readonly record struct CssBox(float Width, float Height, float MinHeight, float MaxHeight,
         float PaddingTop, float PaddingRight, float PaddingBottom, float PaddingLeft,
         float MarginTop, float MarginRight, float MarginBottom, float MarginLeft,
         bool MarginTopAuto, bool MarginRightAuto, bool MarginBottomAuto, bool MarginLeftAuto,

@@ -69,6 +69,7 @@ internal sealed unsafe class Direct2DRenderContext :
     private long _glyphCacheBytes;
     private int _imageBitmapCreationCount;
     private Matrix3x2 _currentTransform = Matrix3x2.Identity;
+    private bool _transformPending;
     private Size _canvasSize;
     private float _dpiScale;
     private bool _drawing;
@@ -117,17 +118,17 @@ internal sealed unsafe class Direct2DRenderContext :
 
     public void PushTransform(Matrix3x2 matrix)
     {
-        EnsureDrawing();
+        BeginDrawing();
         _transformStack.Push(_currentTransform);
         _currentTransform = matrix * _currentTransform;
-        _targetNative!.SetTransform(ToMatrix(_currentTransform));
+        _transformPending = true;
     }
 
     public void PopTransform()
     {
-        EnsureDrawing();
+        BeginDrawing();
         _currentTransform = _transformStack.Count > 0 ? _transformStack.Pop() : Matrix3x2.Identity;
-        _targetNative!.SetTransform(ToMatrix(_currentTransform));
+        _transformPending = true;
     }
 
     public void PushClip(Rect rect)
@@ -209,6 +210,7 @@ internal sealed unsafe class Direct2DRenderContext :
         if (_disposed || !_drawing || _target == null) return false;
         if (_nativeStateStack.Count != 0) return false;
         if (!IsLeafFillPixelAligned(rect)) return false;
+        ApplyPendingTransform();
         var normalized = NormalizeOpacity(opacity);
         var brush = GetSharedSolidBrush(new BrushColor(
             color.R / 255f,
@@ -540,6 +542,12 @@ internal sealed unsafe class Direct2DRenderContext :
         _bitmapUploadBuffer = null;
     }
 
+    private void EnsureDrawing()
+    {
+        BeginDrawing();
+        ApplyPendingTransform();
+    }
+
     private void DrawPortableText(TextLayout text, Point origin, ID2D1Brush brush)
     {
         var prepared = _textPreparationCache.Get(text);
@@ -579,14 +587,23 @@ internal sealed unsafe class Direct2DRenderContext :
         }
     }
 
-    private void EnsureDrawing()
+    private void ApplyPendingTransform()
+    {
+        // A chain of transformed containers may draw only at the leaf. Clips and layers
+        // also consume the current matrix when pushed, so use the same synchronization there.
+        if (!_transformPending) return;
+        _targetNative!.SetTransform(ToMatrix(_currentTransform));
+        _transformPending = false;
+    }
+
+    private void BeginDrawing()
     {
         ThrowIfDisposed();
         if (_target == null) CreateTarget();
         if (_drawing) return;
         PruneDisposedImages();
         _targetNative!.BeginDraw();
-        _targetNative!.SetTransform(ToMatrix(_currentTransform));
+        _transformPending = true;
         _drawing = true;
         _frameFullyCleared = false;
     }
@@ -620,7 +637,6 @@ internal sealed unsafe class Direct2DRenderContext :
         _target = _factory.CreateHwndRenderTarget(windowProperties, targetProperties);
         _targetNative = _target.Object;
         _targetNative!.SetAntialiasMode(D2D1_ANTIALIAS_MODE.D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-        _targetNative!.SetTransform(ToMatrix(_currentTransform));
         _needsFullRedraw = true;
         _frameFullyCleared = false;
     }

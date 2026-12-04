@@ -132,6 +132,8 @@ public sealed class RealDirect2DConformanceTests
         AssertPixelNear(bitmap, host.DpiScale, 8, 76, 255, 255, 255, 8);
         AssertPixelNear(bitmap, host.DpiScale, 55, 65, 0, 255, 255, 12);
         AssertPixelNear(bitmap, host.DpiScale, 85, 65, 255, 255, 127, 16);
+        AssertPixelNear(bitmap, host.DpiScale, 112, 76, 128, 255, 128, 12);
+        AssertPixelNear(bitmap, host.DpiScale, 110, 86, 0, 0, 255, 10);
         Assert.True(CountDarkPixels(bitmap, host.DpiScale, new Rect(66, 36, 20, 18)) > 5,
             "Direct2D text coverage did not produce ink in the expected text region.");
         Assert.True(CountDarkPixels(bitmap, host.DpiScale, new Rect(96, 50, 20, 20)) > 2,
@@ -234,6 +236,21 @@ public sealed class RealDirect2DConformanceTests
             context.PushClip(new RoundedRectGeometry(new Rect(230, 60, 20, 16), 4, 4));
             context.FillRect(new Rect(230, 60, 20, 16), Brush.FromColor(Color.FromRgb(0, 255, 255)));
             context.PopClip();
+            context.PopTransform();
+
+            // No draw between the two pushes. The opacity fill needs the composed matrix,
+            // and the following ordinary fill needs the restored parent translation.
+            context.PushTransform(Matrix3x2.CreateTranslation(108, 72));
+            context.PushTransform(Matrix3x2.CreateScale(2));
+            var leaf = new Rect(0, 0, 4, 4);
+            if (!direct2D.TryFillSolidLeafOpacity(leaf, Color.FromRgb(0, 255, 0), 0.5f))
+            {
+                context.PushLayer(leaf, 0.5f);
+                context.FillRect(leaf, Brush.FromColor(Color.FromRgb(0, 255, 0)));
+                context.PopLayer();
+            }
+            context.PopTransform();
+            context.FillRect(new Rect(0, 12, 4, 4), Brush.FromColor(Color.Blue));
             context.PopTransform();
         }
 #else
