@@ -11,6 +11,21 @@ namespace Square.Backends.Tests;
 public sealed class BitmapGlyphTests
 {
     [Fact]
+    public void ForegroundChangesReuseTheRawMaskAndKeepItsCoverageIntact()
+    {
+        var entry = new FontEntry("Bitmap masks", MakeFont());
+        var cache = new GlyphMaskCache();
+        var dark = Assert.IsType<RasterizedGlyph>(cache.Get(entry, 2, 16, 0, 0));
+        var raw = Assert.IsType<RasterizedGlyph>(cache.Get(entry, 2, 16, 0, null));
+        var light = Assert.IsType<RasterizedGlyph>(cache.Get(entry, 2, 16, 0, 7));
+        Assert.Equal(new byte[] { 0, 91, 0, 0 }, dark.Coverage);
+        Assert.Equal(new byte[] { 0, 188, 0, 0 }, light.Coverage);
+        Assert.Equal(new byte[] { 0, 128, 0, 0 }, raw.Coverage);
+        Assert.Same(raw, cache.Get(entry, 2, 16, 0, null));
+        Assert.Same(dark, cache.Get(entry, 2, 16, 0, 0));
+    }
+
+    [Fact]
     public void DeviceSizeSelectsBothTheBitmapStrikeAndItsBearings()
     {
         var entry = new FontEntry("Bitmap glyphs", MakeFont());

@@ -20,10 +20,24 @@ internal static class GlyphMaskGamma
     }
 
     internal static void Apply(Span<byte> coverage, byte bucket)
+        => Apply(coverage, coverage, bucket);
+
+    internal static RasterizedGlyph CreateCorrected(RasterizedGlyph source, byte bucket)
+    {
+        var coverage = new byte[source.Coverage.Length];
+        Apply(source.Coverage, coverage, bucket);
+        return new RasterizedGlyph
+        {
+            Width = source.Width, Height = source.Height, Stride = source.Stride,
+            OffsetX = source.OffsetX, OffsetY = source.OffsetY, AdvanceX = source.AdvanceX, Coverage = coverage
+        };
+    }
+
+    private static void Apply(ReadOnlySpan<byte> source, Span<byte> destination, byte bucket)
     {
         var table = Tables.AsSpan(bucket * TableWidth, TableWidth);
-        for (var i = 0; i < coverage.Length; i++)
-            coverage[i] = table[coverage[i]];
+        for (var i = 0; i < source.Length; i++)
+            destination[i] = table[source[i]];
     }
 
     // SkMaskGamma.h and SkMaskGamma.cpp in Skia 0aa2d542. Default 8-bit sRGB surface props.

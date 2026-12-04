@@ -16,8 +16,7 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
     private readonly ConditionalWeakTable<TextLayout, InstanceLayout> _largeLayouts = new();
     private readonly Queue<LayoutKey> _order = [];
     private readonly Dictionary<FontEntry, HarfBuzzSharp.Font> _shapers = [];
-    private readonly Dictionary<(FontEntry Face, ushort Index, float Size, float SubpixelX, byte? GammaBucket), RasterizedGlyph?> _coverage = [];
-    private int _coverageBytes;
+    private readonly GlyphMaskCache _coverage = new();
     private int _cachedCharacters;
     private int _fontGeneration = -1;
     private IReadOnlyList<string>? _defaultFallbacks;
@@ -35,27 +34,7 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
     }
 
     internal RasterizedGlyph? Rasterize(FontEntry face, ushort index, float physicalSize, float subpixelX = 0,
-        byte? gammaBucket = null)
-    {
-        const int byteLimit = 4 * 1024 * 1024;
-        lock (_gate)
-        {
-            var key = (face, index, physicalSize, subpixelX, gammaBucket);
-            if (_coverage.TryGetValue(key, out var cached)) return cached;
-            var result = ManagedGlyphRasterizer.RasterizeGlyph(face, physicalSize, index, subpixelX);
-            if (result != null && gammaBucket is { } bucket) GlyphMaskGamma.Apply(result.Coverage, bucket);
-            var bytes = result?.Coverage.Length ?? 0;
-            if (bytes > byteLimit) return result;
-            if (_coverage.Count >= 1024 || _coverageBytes > byteLimit - bytes)
-            {
-                _coverage.Clear();
-                _coverageBytes = 0;
-            }
-            _coverage.Add(key, result);
-            _coverageBytes += bytes;
-            return result;
-        }
-    }
+        byte? gammaBucket = null) => _coverage.Get(face, index, physicalSize, subpixelX, gammaBucket);
 
     public bool TryCreateLayout(TextLayout layout, out ITextLayoutSnapshot? snapshot)
     {
@@ -117,7 +96,6 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
         _order.Clear();
         _cachedCharacters = 0;
         _coverage.Clear();
-        _coverageBytes = 0;
         foreach (var shaper in _shapers.Values) shaper.Dispose();
         _shapers.Clear();
         _fontGeneration = generation;

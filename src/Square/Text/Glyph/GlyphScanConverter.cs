@@ -1,3 +1,5 @@
+using System.Buffers;
+
 namespace Square.Text.Glyph;
 
 internal static class GlyphScanConverter
@@ -10,11 +12,20 @@ internal static class GlyphScanConverter
     {
         if (edges.Count == 0) return EmptyMask(advance);
 
-        var left = Math.Floor(edges.Min(edge => Math.Min(edge.Top.X, edge.Bottom.X)));
-        var right = Math.Ceiling(edges.Max(edge => Math.Max(edge.Top.X, edge.Bottom.X)));
+        var minX = float.PositiveInfinity;
+        var maxX = float.NegativeInfinity;
+        var maxY = float.NegativeInfinity;
+        foreach (var edge in edges)
+        {
+            minX = Math.Min(minX, Math.Min(edge.Top.X, edge.Bottom.X));
+            maxX = Math.Max(maxX, Math.Max(edge.Top.X, edge.Bottom.X));
+            maxY = Math.Max(maxY, edge.Bottom.Y);
+        }
+        var left = Math.Floor(minX);
+        var right = Math.Ceiling(maxX);
         edges.Sort(static (a, b) => a.Top.Y.CompareTo(b.Top.Y));
         var top = Math.Floor(edges[0].Top.Y);
-        var bottom = Math.Ceiling(edges.Max(edge => edge.Bottom.Y));
+        var bottom = Math.Ceiling(maxY);
         if (!double.IsFinite(left + right + top + bottom) ||
             left < int.MinValue || right > int.MaxValue || top < int.MinValue || bottom > int.MaxValue ||
             right - left > MaxDimension || bottom - top > MaxDimension) return null;
@@ -23,78 +34,147 @@ internal static class GlyphScanConverter
         var height = (int)(bottom - top);
         var stride = (width + 3) & ~3;
         var coverage = new byte[stride * height];
-        var row = new double[width];
-        var active = new List<GlyphOutline.Edge>();
-        var cuts = new List<double>();
-        var crossings = new List<Crossing>();
-        var next = 0;
-
-        // SkScan_AAAPath.cpp:34–88. Split at pixel rows, vertices and edge intersections,
-        // then integrate the trapezoids of the nonzero winding intervals.
-        for (var y = 0; y < height; y++)
+        Crossing[]? rented = null;
+        Span<Crossing> active = edges.Count <= 96 ? stackalloc Crossing[edges.Count]
+            : (rented = ArrayPool<Crossing>.Shared.Rent(edges.Count));
+        Span<double> row = width <= 256 ? stackalloc double[width] : new double[width];
+        try
         {
-            var start = top + y;
-            var end = start + 1;
-            active.RemoveAll(edge => edge.Bottom.Y <= start);
-            while (next < edges.Count && edges[next].Top.Y < end)
-                active.Add(edges[next++]);
-            if (active.Count == 0) continue;
-
-            cuts.Clear();
-            cuts.Add(start);
-            cuts.Add(end);
-            for (var i = 0; i < active.Count; i++)
-            {
-                var edge = active[i];
-                if (edge.Top.Y > start) cuts.Add(edge.Top.Y);
-                if (edge.Bottom.Y < end) cuts.Add(edge.Bottom.Y);
-                for (var j = 0; j < i; j++)
-                    AddIntersection(edge, active[j], start, end, cuts);
-            }
-            cuts.Sort();
-
-            for (var i = 1; i < cuts.Count; i++)
-            {
-                var bandTop = cuts[i - 1];
-                var bandBottom = cuts[i];
-                if (bandBottom <= bandTop) continue;
-                var middle = (bandTop + bandBottom) * 0.5;
-                crossings.Clear();
-                foreach (var edge in active)
-                    if (edge.Top.Y <= middle && middle < edge.Bottom.Y)
-                        crossings.Add(new Crossing(edge.XAt(bandTop) - left, edge.XAt(bandBottom) - left, edge.Winding));
-                crossings.Sort(static (a, b) => (a.Top + a.Bottom).CompareTo(b.Top + b.Bottom));
-
-                var winding = 0;
-                Crossing enter = default;
-                foreach (var cross in crossings)
-                {
-                    if (winding == 0) enter = cross;
-                    winding += cross.Winding;
-                    if (winding == 0) AddTrapezoid(row, enter, cross, bandBottom - bandTop);
-                }
-            }
-
-            for (var x = 0; x < width; x++)
-                coverage[y * stride + x] = (byte)(Math.Clamp(row[x], 0, 1) * 255 + 0.5);
-            Array.Clear(row);
+            ScanRows(edges, active, row, left, top, height, stride, coverage);
         }
-
+        finally { if (rented != null) ArrayPool<Crossing>.Shared.Return(rented); }
         return CreateGlyph(width, height, stride, (int)left, (int)top, advance, coverage);
     }
 
-    private static void AddIntersection(GlyphOutline.Edge a, GlyphOutline.Edge b, double start, double end, List<double> cuts)
+    private static void ScanRows(List<GlyphOutline.Edge> edges, Span<Crossing> active, Span<double> row,
+        double left, double top, int height, int stride, byte[] coverage)
+    {
+        var next = 0;
+        var count = 0;
+        List<double>? intersections = null;
+        for (var y = 0; y < height; y++)
+        {
+            row.Clear();
+            var start = top + y;
+            var rowEnd = start + 1;
+            while (start < rowEnd)
+            {
+                // Sweep to the next vertex or row boundary. All active edges span the entire band.
+                var end = rowEnd;
+                var live = 0;
+                for (var i = 0; i < count; i++)
+                {
+                    var crossing = active[i];
+                    if (crossing.Edge.Bottom.Y <= start) continue;
+                    active[live++] = crossing;
+                    end = Math.Min(end, crossing.Edge.Bottom.Y);
+                }
+                while (next < edges.Count && edges[next].Top.Y <= start)
+                {
+                    var edge = edges[next++];
+                    active[live++].Edge = edge;
+                    end = Math.Min(end, edge.Bottom.Y);
+                }
+                count = live;
+                if (next < edges.Count) end = Math.Min(end, edges[next].Top.Y);
+                var band = active[..count];
+                SortCrossings(band, start, end, left);
+                // SkScan_AAAPath.cpp:34–88. Integrate nonzero winding spans. Straight edges
+                // ordered the same way at both ends of a vertex-free band cannot cross inside it.
+                if (ChangesOrder(band)) FillIntersectingBand(band, row, left, start, end, rowEnd, ref intersections);
+                else FillBand(band, row, end - start);
+                start = end;
+            }
+            for (var x = 0; x < row.Length; x++)
+                coverage[y * stride + x] = (byte)(Math.Clamp(row[x], 0, 1) * 255 + 0.5);
+        }
+    }
+
+    private static void SortCrossings(Span<Crossing> band, double start, double end, double left)
+    {
+        for (var i = 0; i < band.Length; i++)
+        {
+            ref var crossing = ref band[i];
+            crossing.Top = crossing.Edge.XAt(start) - left;
+            crossing.Bottom = crossing.Edge.XAt(end) - left;
+        }
+        // Adjacent bands usually retain their left-to-right order. Limit insertion sort to short lists.
+        if (band.Length > 32)
+        {
+            band.Sort(static (a, b) => a.SortKey.CompareTo(b.SortKey));
+            return;
+        }
+        for (var i = 1; i < band.Length; i++)
+        {
+            var crossing = band[i];
+            var j = i;
+            while (j > 0 && band[j - 1].SortKey > crossing.SortKey)
+            {
+                band[j] = band[j - 1];
+                j--;
+            }
+            band[j] = crossing;
+        }
+    }
+
+    private static bool ChangesOrder(ReadOnlySpan<Crossing> band)
+    {
+        for (var i = 1; i < band.Length; i++)
+            if (band[i - 1].Top > band[i].Top || band[i - 1].Bottom > band[i].Bottom) return true;
+        return false;
+    }
+
+    private static void FillIntersectingBand(Span<Crossing> band, Span<double> row, double left, double start,
+        double end, double rowEnd, ref List<double>? intersections)
+    {
+        var cuts = intersections ??= [];
+        cuts.Clear();
+        // Use the pair's full overlap in this pixel row: an unrelated vertex must not change
+        // the rounding of the intersection ordinate or the final 8-bit coverage.
+        for (var i = 1; i < band.Length; i++)
+        {
+            for (var j = 0; j < i; j++)
+            {
+                var cut = IntersectionY(band[i].Edge, band[j].Edge, rowEnd - 1, rowEnd);
+                if (cut > start && cut < end) cuts.Add(cut);
+            }
+        }
+        cuts.Sort();
+        cuts.Add(end);
+        foreach (var cut in cuts)
+        {
+            if (cut <= start) continue;
+            SortCrossings(band, start, cut, left);
+            FillBand(band, row, cut - start);
+            start = cut;
+        }
+    }
+
+    private static void FillBand(ReadOnlySpan<Crossing> band, Span<double> row, double height)
+    {
+        var winding = 0;
+        Crossing enter = default;
+        foreach (ref readonly var cross in band)
+        {
+            if (winding == 0) enter = cross;
+            winding += cross.Edge.Winding;
+            if (winding == 0) AddTrapezoid(row, enter, cross, height);
+        }
+    }
+
+    private static double IntersectionY(GlyphOutline.Edge a, GlyphOutline.Edge b, double start, double end)
     {
         var top = Math.Max(start, Math.Max(a.Top.Y, b.Top.Y));
         var bottom = Math.Min(end, Math.Min(a.Bottom.Y, b.Bottom.Y));
-        if (bottom <= top) return;
+        if (bottom <= top) return double.NaN;
         var topDelta = a.XAt(top) - b.XAt(top);
         var bottomDelta = a.XAt(bottom) - b.XAt(bottom);
         if ((topDelta < 0 && bottomDelta > 0) || (topDelta > 0 && bottomDelta < 0))
-            cuts.Add(top + (bottom - top) * topDelta / (topDelta - bottomDelta));
+            return top + (bottom - top) * topDelta / (topDelta - bottomDelta);
+        return double.NaN;
     }
 
-    private static void AddTrapezoid(double[] row, Crossing a, Crossing b, double height)
+    private static void AddTrapezoid(Span<double> row, in Crossing a, in Crossing b, double height)
     {
         var first = Math.Max(0, (int)Math.Floor(Math.Min(a.Top, a.Bottom)));
         var last = Math.Min(row.Length, (int)Math.Ceiling(Math.Max(b.Top, b.Bottom)));
@@ -121,5 +201,11 @@ internal static class GlyphScanConverter
         Width = width, Height = height, Stride = stride, OffsetX = left, OffsetY = top, AdvanceX = advance, Coverage = coverage
     };
 
-    private readonly record struct Crossing(double Top, double Bottom, int Winding);
+    private struct Crossing
+    {
+        internal GlyphOutline.Edge Edge;
+        internal double Top;
+        internal double Bottom;
+        internal readonly double SortKey => Top + Bottom;
+    }
 }

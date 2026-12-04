@@ -55,21 +55,28 @@ internal sealed class ManagedGlyphRasterizer
     }
 
     internal static RasterizedGlyph? RasterizeGlyph(FontEntry entry, float size, ushort index, float subpixelX) =>
-        entry.AcquireFontInfo() is { } info ? RasterizeGlyph(info, size, index, subpixelX) : null;
+        RasterizeGlyph(entry, size, index, subpixelX, null);
 
-    private static RasterizedGlyph? RasterizeGlyph(OpenTypeFace face, float size, ushort index, float subpixelX)
+    internal static RasterizedGlyph? RasterizeGlyph(FontEntry entry, float size, ushort index, float subpixelX,
+        List<GlyphOutline.Edge>? scratchEdges) =>
+        entry.AcquireFontInfo() is { } info ? RasterizeGlyph(info, size, index, subpixelX, scratchEdges) : null;
+
+    private static RasterizedGlyph? RasterizeGlyph(OpenTypeFace face, float size, ushort index, float subpixelX,
+        List<GlyphOutline.Edge>? scratchEdges = null)
     {
         if (!(size > 0 && size <= 4096) || !float.IsFinite(subpixelX) || index >= face.GlyphCount) return null;
         var advance = face.GetAdvance(index, size);
-        var fitted = new GlyphOutline(1, subpixelX);
+        var fitted = new GlyphOutline(1, subpixelX, scratchEdges);
         if (face.TryDrawGridFittedGlyph(index, size, fitted) &&
             GlyphScanConverter.Rasterize(fitted.Edges, advance) is { } mask)
             return mask;
-        var outline = new GlyphOutline(size / face.UnitsPerEm, subpixelX);
+        fitted.Edges.Clear();
+        var outline = new GlyphOutline(size / face.UnitsPerEm, subpixelX, fitted.Edges);
         face.DrawGlyph(index, outline);
         if (outline.Edges.Count == 0 && face.HasColorGlyphs)
         {
-            if (face.HasBitmapGlyphs) return HarfBuzzGlyphBitmap.Rasterize(face, index, size, subpixelX, advance);
+            if (face.BitmapStrikeCacheKey is { } bitmapKey)
+                return HarfBuzzGlyphBitmap.Rasterize(face, bitmapKey, index, size, subpixelX, advance);
             // A visible glyph without usable artwork must allow the caller's platform fallback.
             // A space still has a successful empty mask and its normal advance.
             if (!face.GetBounds(index, size).IsEmpty) return null;

@@ -54,4 +54,23 @@ public sealed class GlyphScanConverterTests
         var glyph = Assert.IsType<RasterizedGlyph>(GlyphScanConverter.Rasterize(outline.Edges, 0));
         Assert.Equal(new byte[] { 128, 0, 0, 0 }, glyph.Coverage);
     }
+
+    [Fact]
+    public void IntersectionAndShortContourInTheSameRowIntegrateIndependently()
+    {
+        var outline = new GlyphOutline(1, 0);
+        outline.MoveTo(0, 0);
+        outline.LineTo(1, -1);
+        outline.LineTo(0, -1);
+        outline.LineTo(1, 0);
+        outline.Close();
+        outline.MoveTo(1, -0.25f);
+        outline.LineTo(2, -0.25f);
+        outline.LineTo(2, -0.75f);
+        outline.LineTo(1, -0.75f);
+        outline.Close();
+
+        var glyph = Assert.IsType<RasterizedGlyph>(GlyphScanConverter.Rasterize(outline.Edges, 0));
+        Assert.Equal(new byte[] { 128, 128, 0, 0 }, glyph.Coverage);
+    }
 }

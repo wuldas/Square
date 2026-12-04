@@ -1,6 +1,5 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using Square.Graphics;
 using Square.Graphics.Codecs;
 
 namespace Square.Text.Glyph;
@@ -9,36 +8,58 @@ internal static unsafe partial class HarfBuzzGlyphBitmap
 {
     private const string Library = "libHarfBuzzSharp";
     private const int MaxPngBytes = 64 * 1024 * 1024;
+    private static readonly GlyphLruCache<(object Face, ushort Index, uint Ppem), Strike?> Strikes = new(128, 2 * 1024 * 1024);
+    private static readonly Strike Empty = new(default, 0, 0, []);
     private static readonly PngDecodeOptions PngOptions = new(MaxPngBytes, MaxPngBytes, static (width, height) =>
     {
         if (width > GlyphScanConverter.MaxDimension || height > GlyphScanConverter.MaxDimension)
             throw new InvalidDataException("Embedded glyph bitmap exceeds the supported dimensions.");
     });
 
-    internal static RasterizedGlyph? Rasterize(OpenTypeFace face, ushort index, float size, float subpixelX, float advance)
+    internal static RasterizedGlyph? Rasterize(OpenTypeFace face, object bitmapKey, ushort index, float size, float subpixelX, float advance)
+    {
+        var ppem = (uint)Math.Max(1, MathF.Floor(size + 0.5f));
+        Strike? strike;
+        lock (Strikes)
+        {
+            var key = (bitmapKey, index, ppem);
+            if (!Strikes.TryGet(key, out strike))
+            {
+                strike = ReadStrike(face, index, ppem);
+                Strikes.Add(key, strike, strike?.Alpha.Length ?? 0);
+            }
+        }
+        if (strike == null) return null;
+        if (ReferenceEquals(strike, Empty)) return GlyphScanConverter.EmptyMask(advance);
+        var extents = strike.Extents;
+        var scale = (double)size / face.UnitsPerEm;
+        return ScaleMask(strike, extents.XBearing * scale + subpixelX, extents.YBearing * -scale,
+            extents.Width * scale, extents.Height * -scale, advance);
+    }
+
+    private static Strike? ReadStrike(OpenTypeFace face, ushort index, uint ppem)
     {
         // Both the PNG and its bearings depend on the selected sbix/CBDT strike. Set ppem on
         // a private font so that other sizes and HarfBuzz shaping keep their own scale.
         using var font = face.CreateFont(face.UnitsPerEm);
-        var ppem = (uint)Math.Max(1, MathF.Floor(size + 0.5f));
         SetPixelsPerEm(font.Handle, ppem, ppem);
         var hasBounds = font.TryGetGlyphExtents(index, out var extents) && extents.Width > 0 && extents.Height < 0;
         var blob = ReferencePng(font.Handle, index);
         try
         {
             var bytes = GetBlobData(blob, out var length);
-            if (length == 0) return hasBounds ? null : GlyphScanConverter.EmptyMask(advance);
+            if (length == 0) return hasBounds ? null : Empty;
             if (!hasBounds || bytes == null || length > MaxPngBytes) return null;
             using var bitmap = PngDecoder.Decode(new ReadOnlySpan<byte>(bytes, (int)length), PngOptions);
-            var scale = (double)size / face.UnitsPerEm;
-            return ScaleMask(bitmap, extents.XBearing * scale + subpixelX, extents.YBearing * -scale,
-                extents.Width * scale, extents.Height * -scale, advance);
+            var alpha = new byte[bitmap.Width * bitmap.Height];
+            for (var i = 0; i < alpha.Length; i++) alpha[i] = bitmap.Pixels[i * 4 + 3];
+            return new Strike(extents, bitmap.Width, bitmap.Height, alpha);
         }
         catch (InvalidDataException) { return null; }
         finally { DestroyBlob(blob); }
     }
 
-    private static RasterizedGlyph? ScaleMask(Bitmap bitmap, double left, double top, double width, double height, float advance)
+    private static RasterizedGlyph? ScaleMask(Strike bitmap, double left, double top, double width, double height, float advance)
     {
         var xMin = Math.Floor(left);
         var yMin = Math.Floor(top);
@@ -68,11 +89,11 @@ internal static unsafe partial class HarfBuzzGlyphBitmap
                 for (var sy = (int)startY; sy < endY; sy++)
                 {
                     var overlapY = Math.Min(sy + 1, endY) - Math.Max(sy, startY);
-                    var row = bitmap.GetRow(sy);
+                    var row = bitmap.Alpha.AsSpan(sy * bitmap.Width, bitmap.Width);
                     for (var sx = (int)startX; sx < endX; sx++)
                     {
                         var overlapX = Math.Min(sx + 1, endX) - Math.Max(sx, startX);
-                        alpha += row[sx * 4 + 3] * overlapX * overlapY;
+                        alpha += row[sx] * overlapX * overlapY;
                     }
                 }
                 coverage[y * stride + x] = (byte)Math.Clamp(alpha * sourcePixelArea + 0.5, 0, 255);
@@ -84,6 +105,8 @@ internal static unsafe partial class HarfBuzzGlyphBitmap
             AdvanceX = advance, Coverage = coverage
         };
     }
+
+    private sealed record Strike(HarfBuzzSharp.GlyphExtents Extents, int Width, int Height, byte[] Alpha);
 
     [LibraryImport(Library, EntryPoint = "hb_font_set_ppem")]
     [UnmanagedCallConv(CallConvs = [typeof(CallConvCdecl)])]

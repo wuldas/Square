@@ -2,12 +2,12 @@ using System.Numerics;
 
 namespace Square.Text.Glyph;
 
-internal sealed class GlyphOutline(float scale, float subpixelX)
+internal sealed class GlyphOutline(float scale, float subpixelX, List<GlyphOutline.Edge>? edges = null)
 {
     private const float CurveTolerance = 1f / 32;
     private Vector2 _first;
     private Vector2 _current;
-    internal List<Edge> Edges { get; } = [];
+    internal List<Edge> Edges { get; } = edges ?? [];
 
     internal void MoveTo(float x, float y) => _first = _current = Map(x, y);
     internal void LineTo(float x, float y) => Append(Map(x, y));
@@ -64,6 +64,7 @@ internal sealed class GlyphOutline(float scale, float subpixelX)
 
     internal readonly record struct Edge(Vector2 Top, Vector2 Bottom, int Winding)
     {
-        internal double XAt(double y) => Top.X + ((double)Bottom.X - Top.X) * (y - Top.Y) / ((double)Bottom.Y - Top.Y);
+        internal double XAt(double y) => Top.X == Bottom.X ? Top.X
+            : Top.X + ((double)Bottom.X - Top.X) * (y - Top.Y) / ((double)Bottom.Y - Top.Y);
     }
 }
