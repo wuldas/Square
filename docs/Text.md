@@ -214,7 +214,7 @@ Vulkan、Godot 和 Direct2D 的回退文字路径也会把完整的 Unicode 标�
 
 ## 12. 字体清晰度约束
 
-系统字体和 `FontFace` 优先使用共享轮廓栅格器。旧版逐字绘制路径在缺少可读字体面时仍可向 Windows GDI 或 Android 请求平台字形。Direct2D 的彩色字形继续由 DirectWrite 绘制。
+系统字体和 `FontFace` 优先使用共享轮廓栅格器。对于仅提供 PNG 位图的字形（如 Noto Color Emoji），共享路径按设备字号选择 `CBDT` 或 `sbix` 位图，将其透明度转为灰度掩码并用文字颜色绘制。空格保留字体给出的步进。旧版逐字绘制路径在缺少可用字形时仍可向 Windows GDI 或 Android 请求平台字形。Direct2D 的彩色字形继续由 DirectWrite 绘制。
 
 已经抗锯齿的 coverage 不应在一对一显示时再次落在半像素位置，否则线性采样会把相邻 coverage 再平均一次，使笔画变软。为保持 Software/Vulkan 一致：
 

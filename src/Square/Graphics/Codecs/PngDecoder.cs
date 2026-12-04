@@ -1,8 +1,10 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
-using Square.Graphics;
 
-namespace Square.Images.Png;
+namespace Square.Graphics.Codecs;
+
+internal readonly record struct PngDecodeOptions(int MaxChunkBytes, long MaxDecodedBytes,
+    Action<int, int> ValidateDimensions, bool CheckCriticalCrc = true, bool CheckAncillaryCrc = true);
 
 internal static class PngDecoder
 {
@@ -13,7 +15,7 @@ internal static class PngDecoder
         (0, 2, 2, 4), (1, 0, 2, 2), (0, 1, 1, 2)
     ];
 
-    public static Bitmap Decode(ReadOnlySpan<byte> data, ImageDecoderOptions options)
+    public static Bitmap Decode(ReadOnlySpan<byte> data, PngDecodeOptions options)
     {
         if (!data.StartsWith(Signature)) throw new InvalidDataException("Invalid PNG signature.");
         var state = ParseChunks(data, options);
@@ -22,7 +24,7 @@ internal static class PngDecoder
     }
 
     internal static Bitmap DecodeFrame(int width, int height, int bitDepth, int colorType, int interlace,
-        byte[]? palette, byte[]? transparency, byte[] compressedData, ImageDecoderOptions options)
+        byte[]? palette, byte[]? transparency, byte[] compressedData, PngDecodeOptions options)
     {
         options.ValidateDimensions(width, height);
         if (!IsValidDepth(colorType, bitDepth)) throw new InvalidDataException("Invalid PNG color type and bit depth combination.");
@@ -46,7 +48,7 @@ internal static class PngDecoder
         return DecodePixels(state, options);
     }
 
-    private static PngState ParseChunks(ReadOnlySpan<byte> data, ImageDecoderOptions options)
+    private static PngState ParseChunks(ReadOnlySpan<byte> data, PngDecodeOptions options)
     {
         var state = new PngState();
         using var idat = new MemoryStream();
@@ -64,7 +66,7 @@ internal static class PngDecoder
             var chunk = data.Slice(offset + 8, length);
             var expectedCrc = BinaryPrimitives.ReadUInt32BigEndian(data.Slice(offset + 8 + length, 4));
             ValidateChunkType(type);
-            ValidateCrc(type, chunk, expectedCrc, options.PngCrcPolicy);
+            ValidateCrc(type, chunk, expectedCrc, options);
             var name = BinaryPrimitives.ReadUInt32BigEndian(type);
 
             if (!state.HasHeader && name != Chunk.IHDR) throw new InvalidDataException("IHDR must be the first PNG chunk.");
@@ -136,7 +138,7 @@ internal static class PngDecoder
             throw new InvalidDataException("Invalid PNG tRNS chunk.");
     }
 
-    private static Bitmap DecodePixels(PngState state, ImageDecoderOptions options)
+    private static Bitmap DecodePixels(PngState state, PngDecodeOptions options)
     {
         var bitmap = new Bitmap(state.Width, state.Height);
         try
@@ -163,7 +165,7 @@ internal static class PngDecoder
     }
 
     private static void DecodePass(Stream source, PngState state, Bitmap bitmap, int startX, int startY, int dx, int dy,
-        int width, int height, ImageDecoderOptions options)
+        int width, int height, PngDecodeOptions options)
     {
         var channels = Channels(state.ColorType);
         var bitsPerPixel = checked(channels * state.BitDepth);
@@ -306,9 +308,10 @@ internal static class PngDecoder
                 throw new InvalidDataException("Invalid PNG chunk type.");
     }
 
-    private static void ValidateCrc(ReadOnlySpan<byte> type, ReadOnlySpan<byte> data, uint expected, PngCrcPolicy policy)
+    private static void ValidateCrc(ReadOnlySpan<byte> type, ReadOnlySpan<byte> data, uint expected, PngDecodeOptions options)
     {
-        if (policy == PngCrcPolicy.Ignore || policy == PngCrcPolicy.CriticalChunksOnly && (type[0] & 0x20) != 0) return;
+        var check = (type[0] & 0x20) == 0 ? options.CheckCriticalCrc : options.CheckAncillaryCrc;
+        if (!check) return;
         if (Crc32.Compute(type, data) != expected) throw new InvalidDataException("PNG chunk CRC mismatch.");
     }
 

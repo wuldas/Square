@@ -67,6 +67,13 @@ internal sealed class ManagedGlyphRasterizer
             return mask;
         var outline = new GlyphOutline(size / face.UnitsPerEm, subpixelX);
         face.DrawGlyph(index, outline);
+        if (outline.Edges.Count == 0 && face.HasColorGlyphs)
+        {
+            if (face.HasBitmapGlyphs) return HarfBuzzGlyphBitmap.Rasterize(face, index, size, subpixelX, advance);
+            // A visible glyph without usable artwork must allow the caller's platform fallback.
+            // A space still has a successful empty mask and its normal advance.
+            if (!face.GetBounds(index, size).IsEmpty) return null;
+        }
         return GlyphScanConverter.Rasterize(outline.Edges, advance);
     }
 

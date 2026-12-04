@@ -14,6 +14,7 @@ using Square.Images.Jpeg;
 using Square.Images.Metadata;
 #endif
 #if SQUARE_IMAGES_PNG
+using Square.Graphics.Codecs;
 using Square.Images.Png;
 #endif
 #if SQUARE_IMAGES_TIFF
@@ -114,7 +115,7 @@ public static class ImageDecoder
         return format switch
         {
 #if SQUARE_IMAGES_PNG
-            ImageFormat.Png => PngDecoder.Decode(data, options),
+            ImageFormat.Png => PngDecoder.Decode(data, options.PngOptions),
 #endif
 #if SQUARE_IMAGES_BMP
             ImageFormat.Bmp => BmpDecoder.Decode(data, options),

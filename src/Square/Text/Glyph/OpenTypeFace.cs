@@ -17,7 +17,8 @@ internal sealed class OpenTypeFace
         UnitsPerEm = face.UnitsPerEm;
         _font = CreateFont(UnitsPerEm);
         _gridFitter = new(() => TrueTypeGridFitter.Create(data, offset));
-        HasColorGlyphs = face.HasPalettes || face.HasColorPng || face.HasColorSvg;
+        HasBitmapGlyphs = face.HasColorPng;
+        HasColorGlyphs = HasBitmapGlyphs || face.HasPalettes || face.HasColorSvg;
 
         // Horizontal layout uses the face's hhea metrics, including its original line gap.
         using var hhea = face.ReferenceTable(new HarfBuzzSharp.Tag('h', 'h', 'e', 'a'));
@@ -30,6 +31,7 @@ internal sealed class OpenTypeFace
     private HarfBuzzSharp.Face Face { get; }
     internal int UnitsPerEm { get; }
     internal bool HasColorGlyphs { get; }
+    internal bool HasBitmapGlyphs { get; }
     internal int GlyphCount => Face.GlyphCount;
 
     internal static unsafe OpenTypeFace? Load(byte[] bytes, int index)

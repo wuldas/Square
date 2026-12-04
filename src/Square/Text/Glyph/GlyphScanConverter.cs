@@ -2,19 +2,22 @@ namespace Square.Text.Glyph;
 
 internal static class GlyphScanConverter
 {
+    internal const int MaxDimension = 4096;
+
+    internal static RasterizedGlyph EmptyMask(float advance) => CreateGlyph(0, 0, 0, 0, 0, advance, []);
+
     internal static RasterizedGlyph? Rasterize(List<GlyphOutline.Edge> edges, float advance)
     {
-        if (edges.Count == 0) return CreateGlyph(0, 0, 0, 0, 0, advance, []);
+        if (edges.Count == 0) return EmptyMask(advance);
 
         var left = Math.Floor(edges.Min(edge => Math.Min(edge.Top.X, edge.Bottom.X)));
         var right = Math.Ceiling(edges.Max(edge => Math.Max(edge.Top.X, edge.Bottom.X)));
         edges.Sort(static (a, b) => a.Top.Y.CompareTo(b.Top.Y));
         var top = Math.Floor(edges[0].Top.Y);
         var bottom = Math.Ceiling(edges.Max(edge => edge.Bottom.Y));
-        const int maxDimension = 4096;
         if (!double.IsFinite(left + right + top + bottom) ||
             left < int.MinValue || right > int.MaxValue || top < int.MinValue || bottom > int.MaxValue ||
-            right - left > maxDimension || bottom - top > maxDimension) return null;
+            right - left > MaxDimension || bottom - top > MaxDimension) return null;
 
         var width = (int)(right - left);
         var height = (int)(bottom - top);

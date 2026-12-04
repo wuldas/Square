@@ -8,5 +8,5 @@ Copyright (c) 2015 Michael Popoloski.
 https://github.com/MikePopoloski/SharpFont/tree/b28555e8fae94c57f1b5ccd809cdd1260f0eb55f
 
 Square differs in namespace, bounded program execution, per-size interpreter state reuse,
-and managed point interpolation.
+managed point interpolation, distance measurement, point shifts, and grid rounding.
 The licenses are provided in LICENSE.Apache-2.0 and LICENSE.SharpFont.

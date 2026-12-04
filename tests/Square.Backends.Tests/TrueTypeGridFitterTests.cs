@@ -117,21 +117,8 @@ public sealed class TrueTypeGridFitterTests
             glyph = [.. glyph, .. composite];
             BinaryPrimitives.WriteInt32BigEndian(loca.AsSpan(8), glyph.Length);
         }
-        (string Tag, byte[] Data)[] tables = [("head", head), ("hhea", hhea), ("maxp", maxp), ("gasp", gasp),
-            ("hmtx", metrics), ("glyf", glyph), ("loca", loca), ("prep", prep ?? [])];
-        var offset = 12 + tables.Length * 16;
-        var font = new byte[offset + tables.Sum(table => table.Data.Length)];
-        Write(font, 4, (short)tables.Length);
-        for (var i = 0; i < tables.Length; i++)
-        {
-            var (tag, data) = tables[i];
-            var record = font.AsSpan(12 + i * 16, 16);
-            System.Text.Encoding.ASCII.GetBytes(tag, record);
-            BinaryPrimitives.WriteInt32BigEndian(record[8..], offset);
-            BinaryPrimitives.WriteInt32BigEndian(record[12..], data.Length);
-            data.CopyTo(font, offset);
-            offset += data.Length;
-        }
+        var font = TestFontTables.Build(("head", head), ("hhea", hhea), ("maxp", maxp), ("gasp", gasp),
+            ("hmtx", metrics), ("glyf", glyph), ("loca", loca), ("prep", prep ?? []));
         return Assert.IsType<TrueTypeGridFitter>(TrueTypeGridFitter.Create(font, 0));
     }
 

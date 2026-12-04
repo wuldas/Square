@@ -1,0 +1,65 @@
+using System.Numerics;
+using Square.ThirdParty.TrueType;
+using Xunit;
+
+namespace Square.Backends.Tests;
+
+public sealed class TrueTypeInstructionTests
+{
+    [Theory]
+    [InlineData(2.5f, 3f)]
+    [InlineData(-2.5f, -3f)]
+    public void RoundToGridRoundsHalfPixelsAwayFromZero(float y, float expected)
+    {
+        var points = Fit([y], [0x00, 0xb0, 0, 0x2f]); // SVTCA[y], MDAP[round] point 0
+        Assert.Equal(expected, points[0].Point.Y);
+    }
+
+    [Theory]
+    [InlineData(0x49, 1f)]
+    [InlineData(0x4a, 2f)]
+    public void MeasureDistanceUsesCurrentOrOriginalPositions(byte measure, float expected)
+    {
+        // Set point 1 to y=1, measure from point 0, then store the measured distance in point 2.
+        var points = Fit([0, 2, 0], [0x00, 0xb1, 1, 64, 0x48, 0xb2, 2, 1, 0, measure, 0x48]);
+        Assert.Equal(expected, points[2].Point.Y);
+    }
+
+    [Theory]
+    [InlineData(0x32)]
+    [InlineData(0x33)]
+    public void ShiftByReferenceMovesAnUntouchedPoint(byte shift)
+    {
+        var points = Fit([1.25f, 3.25f], [0x00, 0xb0, 0, 0x2f, 0xb0, 1, shift]);
+        Assert.Equal(3f, points[1].Point.Y);
+    }
+
+    [Fact]
+    public void AHorizontalTouchDoesNotPreventVerticalInterpolation()
+    {
+        // Touch point 1 on X, round point 0 on Y, then interpolate Y over the contour.
+        var points = Fit([1.25f, 3.25f], [0x01, 0xb0, 1, 0x2e, 0x00, 0xb0, 0, 0x2f, 0x30]);
+        Assert.Equal(3f, points[1].Point.Y);
+    }
+
+    [Theory]
+    [InlineData(0x36)]
+    [InlineData(0x37)]
+    public void ShiftZoneConsumesItsOperand(byte shift)
+    {
+        // Leave point 1 below the zone operand. DEPTH and SCFS write the final stack depth to it.
+        var points = Fit([0, 0], [0x00, 0xb1, 1, 1, shift, 0x24, 0x48]);
+        Assert.Equal(1f / 64, points[1].Point.Y);
+    }
+
+    private static ControlPoint[] Fit(float[] heights, byte[] instructions)
+    {
+        var interpreter = new TrueTypeInterpreter(16, 0, 0, 0, 0);
+        interpreter.InitializeFunctionDefs([]);
+        interpreter.SetControlValueTable([], 1, 12, []);
+        var points = new ControlPoint[heights.Length + 4];
+        for (var i = 0; i < heights.Length; i++) points[i] = new ControlPoint(new Vector2(i, heights[i]), true);
+        Assert.True(interpreter.HintGlyph(points, [(ushort)(heights.Length - 1)], instructions, isComposite: false));
+        return points;
+    }
+}

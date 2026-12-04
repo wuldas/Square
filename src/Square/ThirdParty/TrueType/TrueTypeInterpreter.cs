@@ -546,19 +546,19 @@ namespace Square.ThirdParty.TrueType
                     }
 
                     break;
-                    case OpCode.MD0:
-                    {
-                        Vector2 p1 = this.zp1.GetOriginal(this.stack.Pop());
-                        Vector2 p2 = this.zp0.GetOriginal(this.stack.Pop());
-                        this.stack.Push(this.DualProject(p2 - p1));
-                    }
-
-                    break;
-                    case OpCode.MD1:
+                    case OpCode.MDCurrent:
                     {
                         Vector2 p1 = this.zp1.GetCurrent(this.stack.Pop());
                         Vector2 p2 = this.zp0.GetCurrent(this.stack.Pop());
                         this.stack.Push(this.Project(p2 - p1));
+                    }
+
+                    break;
+                    case OpCode.MDOriginal:
+                    {
+                        Vector2 p1 = this.zp1.GetOriginal(this.stack.Pop());
+                        Vector2 p2 = this.zp0.GetOriginal(this.stack.Pop());
+                        this.stack.Push(this.DualProject(p2 - p1));
                     }
 
                     break;
@@ -615,14 +615,14 @@ namespace Square.ThirdParty.TrueType
                     case OpCode.SHP0:
                     case OpCode.SHP1:
                     {
-                        Vector2 displacement = this.ComputeDisplacement((int)opcode, out Zone zone, out int point);
-                        this.ShiftPoints(displacement);
+                        Vector2 displacement = this.ComputeDisplacement((int)opcode, out _, out _);
+                        this.ShiftPoints(displacement, byPixels: false);
                     }
 
                     break;
                     case OpCode.SHPIX:
                     {
-                        this.ShiftPoints(this.stack.PopFloat() * this.state.Freedom);
+                        this.ShiftPoints(this.stack.PopFloat() * this.state.Freedom, byPixels: true);
                         break;
                     }
 
@@ -653,6 +653,8 @@ namespace Square.ThirdParty.TrueType
                     case OpCode.SHZ0:
                     case OpCode.SHZ1:
                     {
+                        // Like FreeType's Ins_SHZ, consume the zone operand and move the points in zp2.
+                        this.CheckIndex(this.stack.Pop(), 2);
                         Vector2 displacement = this.ComputeDisplacement((int)opcode, out Zone zone, out int point);
                         int count = 0;
                         if (this.zp2.IsTwilight)
@@ -1706,56 +1708,36 @@ namespace Square.ThirdParty.TrueType
             return touch;
         }
 
-        private void ShiftPoints(Vector2 displacement)
+        private void ShiftPoints(Vector2 displacement, bool byPixels)
         {
-            // SHPIX and DELTAP don't execute unless moving a composite on the
-            // y axis or moving a previously y touched point.
-            // https://github.com/freetype/freetype/blob/3ab1875cd22536b3d715b3b104b7fb744b9c25c5/src/truetype/ttinterp.h#L298
             bool postIUP = this.iupXCalled && this.iupYCalled;
-            bool composite = this.isComposite;
-            ControlPoint[] current = this.zp2.Current;
-            bool inTwilight = this.zp0.IsTwilight && this.zp1.IsTwilight && this.zp2.IsTwilight;
-
+            bool inTwilight = this.zp0.IsTwilight || this.zp1.IsTwilight || this.zp2.IsTwilight;
+            if (byPixels) displacement.X = 0;
             for (int i = 0; i < this.state.Loop; i++)
             {
-                // Special case: allow SHPIX to move points in the twilight zone.
-                // Otherwise, treat SHPIX the same as DELTAP.  Unbreaks various
-                // fonts such as older versions of Rokkitt and DTL Argo T Light
-                // that would glitch severely after calling ALIGNRP after a
-                // blocked SHPIX.
                 int pointIndex = this.stack.Pop();
-                ref TouchState state = ref this.zp2.TouchState[pointIndex];
-                if (inTwilight || (!postIUP && ((composite && this.state.Freedom.Y != 0) || ((state & TouchState.Y) == TouchState.Y))))
+                // FreeType applies the grayscale compatibility restrictions to SHPIX only.
+                if (byPixels && !inTwilight)
                 {
-                    // Copy FreeType Interpreter V40 and ignore instructions on the x-axis.
-                    // This prevents outline distortion on legacy fonts.
-                    // https://github.com/freetype/freetype/blob/3ab1875cd22536b3d715b3b104b7fb744b9c25c5/src/truetype/ttinterp.h#L298
-                    current[pointIndex].Point.Y += displacement.Y;
-                    state |= TouchState.Y;
+                    bool touchedY = (this.zp2.TouchState[pointIndex] & TouchState.Y) != 0;
+                    if (postIUP || !(touchedY || (this.isComposite && this.state.Freedom.Y != 0))) continue;
                 }
+                this.MovePoint(this.zp2, pointIndex, displacement);
             }
 
             this.state.Loop = 1;
         }
 
         private void MovePoint(Zone zone, int index, float distance)
+            => this.MovePoint(zone, index, distance * this.state.Freedom / this.fdotp);
+
+        private void MovePoint(Zone zone, int index, Vector2 displacement)
         {
-            if (this.isComposite)
-            {
-                Vector2 point = zone.GetCurrent(index) + (distance * this.state.Freedom / this.fdotp);
-                TouchState touch = this.GetTouchState();
-                zone.Current[index].Point = point;
-                zone.TouchState[index] |= touch;
-            }
-            else
-            {
-                // Copy FreeType Interpreter V40 and ignore instructions on the x-axis.
-                // This increases resolution on the x-axis and prevents glyph explosions on legacy fonts.
-                // https://github.com/freetype/freetype/blob/3ab1875cd22536b3d715b3b104b7fb744b9c25c5/src/truetype/ttinterp.h#L298
-                Vector2 point = zone.GetCurrent(index) + (distance * this.state.Freedom / this.fdotp);
-                zone.Current[index].Point.Y = point.Y;
-                zone.TouchState[index] |= TouchState.Y;
-            }
+            // Grayscale hinting preserves horizontal positioning on simple glyphs. Touch flags
+            // still follow the freedom vector so IUP can interpolate each axis independently.
+            if (!this.isComposite) displacement.X = 0;
+            zone.Current[index].Point += displacement;
+            zone.TouchState[index] |= this.GetTouchState();
         }
 
         private float Round(float value)
@@ -1763,7 +1745,7 @@ namespace Square.ThirdParty.TrueType
             switch (this.state.RoundState)
             {
                 case RoundMode.ToGrid:
-                    return value >= 0 ? (float)Math.Round(value) : -(float)Math.Round(-value);
+                    return MathF.Round(value, MidpointRounding.AwayFromZero);
                 case RoundMode.ToHalfGrid:
                     return value >= 0 ? (float)Math.Floor(value) + 0.5f : -((float)Math.Floor(-value) + 0.5f);
                 case RoundMode.ToDoubleGrid:
@@ -2048,8 +2030,8 @@ namespace Square.ThirdParty.TrueType
             GC0,
             GC1,
             SCFS,
-            MD0,
-            MD1,
+            MDCurrent, // 0x49, grid-fitted positions
+            MDOriginal, // 0x4a, original positions
             MPPEM,
             MPS,
             FLIPON,

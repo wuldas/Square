@@ -1,7 +1,7 @@
 using System.Buffers.Binary;
 using Square.Graphics;
 #if SQUARE_IMAGES_PNG
-using Square.Images.Png;
+using Square.Graphics.Codecs;
 #endif
 
 namespace Square.Images.Icon;
@@ -83,7 +83,7 @@ internal static class IconDecoder
         var imageData = data.Slice(entry.Offset, entry.Length);
         Bitmap bitmap;
 #if SQUARE_IMAGES_PNG
-        if (imageData.Length >= 8 && imageData.StartsWith(PngSignature)) bitmap = PngDecoder.Decode(imageData, options);
+        if (imageData.Length >= 8 && imageData.StartsWith(PngSignature)) bitmap = PngDecoder.Decode(imageData, options.PngOptions);
         else bitmap = DecodeBmpEmbed(imageData, entry.Width, entry.Height, options);
 #else
         bitmap = DecodeBmpEmbed(imageData, entry.Width, entry.Height, options);
