@@ -44,17 +44,7 @@ internal sealed class LocalImageSourceLoader : IImageSourceLoader
         {
             cancellationToken.ThrowIfCancellationRequested();
             using var stream = OpenSource(source);
-            var decoded = ImageDecoder.Decode(stream);
-            try
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                return decoded;
-            }
-            catch
-            {
-                decoded.Dispose();
-                throw;
-            }
+            return ImageDecoder.Decode(stream, null, cancellationToken);
         }, cancellationToken).ConfigureAwait(false);
         return new ImageDocumentFrameSource(document);
     }
@@ -167,18 +157,12 @@ internal static class ImageSourceDecoder
             await buffer.WriteAsync(chunk.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-        var document = ImageDecoder.Decode(buffer.GetBuffer().AsSpan(0, checked((int)buffer.Length)), options);
-        try
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return new ImageDocumentFrameSource(document);
-        }
-        catch
-        {
-            document.Dispose();
-            throw;
-        }
+        // Embedded resources and buffered HTTP responses can complete every read on the UI thread.
+        var bytes = buffer.GetBuffer();
+        var length = checked((int)buffer.Length);
+        var document = await Task.Run(() => ImageDecoder.Decode(bytes.AsSpan(0, length), options, cancellationToken),
+            cancellationToken).ConfigureAwait(false);
+        return new ImageDocumentFrameSource(document);
     }
 }
 

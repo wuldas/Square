@@ -1928,6 +1928,9 @@ public static class ImageDecoder
     public static ImageDocument Decode(string path, ImageDecoderOptions? options = null);
     public static ImageDocument Decode(Stream stream, ImageDecoderOptions? options = null);
     public static ImageDocument Decode(ReadOnlySpan<byte> data, ImageDecoderOptions? options = null);
+    public static ImageDocument Decode(string path, ImageDecoderOptions? options, CancellationToken cancellationToken);
+    public static ImageDocument Decode(Stream stream, ImageDecoderOptions? options, CancellationToken cancellationToken);
+    public static ImageDocument Decode(ReadOnlySpan<byte> data, ImageDecoderOptions? options, CancellationToken cancellationToken);
 }
 
 public sealed class ImageDocument : IDisposable
@@ -2030,13 +2033,15 @@ image.ImageContent = document.PrimaryBitmap;
 | 格式 | 文档类型 | 支持范围 |
 |---|---|---|
 | PNG/APNG | `Still` / `Animation` | PNG 灰度、RGB、indexed、Alpha、Adam7；APNG `acTL`/`fcTL`/`fdAT`、帧矩形、时长、循环、source/over blend 和 dispose none/background/previous |
-| JPEG | `Still` | 8 位基线顺序 JPEG、灰度和 YCbCr、Huffman、采样与 Exif Orientation |
+| JPEG | `Still` | 8 位基线顺序与渐进式 JPEG，支持灰度、YCbCr 和 RGB，以及 Huffman 多扫描、重启标记和 Exif Orientation |
 | BMP | `Still` | Windows BMP，未压缩 24 位 BGR 和 32 位 BGRA，top-down / bottom-up |
 | GIF | `Still` / `Animation` | GIF87a/GIF89a 全部帧；完整逻辑画布合成、时长、循环、透明索引、全局/局部调色板、交错、12 位 LZW、disposal 0–3 |
 | ICO | `Variants` | 全部目录变体；1/4/8/24/32 位 BMP 嵌入和 PNG 嵌入；主变体选择 |
 | CUR | `Variants` | ICO 同类变体解码，并公开热点 |
 | WebP | `Still` / `Animation` | simple/VP8X 静态 VP8L、VP8 lossy 关键帧、`ALPH+VP8`，以及 `ANIM`/`ANMF` 内嵌 VP8L、VP8 或 `ALPH+VP8` 动画；EXIF Orientation、ICCP/XMP、帧矩形、时长、循环、blend 和 dispose-to-background |
 | TIFF | `Pages` | Classic TIFF 42，大小端，多 IFD 页面，未压缩/LZW/Deflate/Adobe Deflate/PackBits Strip，8 位 Predictor 2，1/8 位灰度、Palette、8 位 RGB/RGBA、ExtraSamples Alpha 与页面 Orientation |
+
+JPEG 在分配分量缓冲前，用 `MaxDecodedBytes` 检查所有补齐到块边界的系数与输出 BGRA 位图的合计字节数。应用 Exif 方向时也会检查源和目标位图的合计大小。图片加载器会将取消请求传入 JPEG 解码，在扫描、逆变换与写出像素时按行检查。
 
 NativeAOT 应用可以在构建时移除不需要的解码器。所有开关默认继承 `SquareImagesEnableAllFormats=true`，因此现有项目行为不变：
 

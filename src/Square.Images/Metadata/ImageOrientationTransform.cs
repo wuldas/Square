@@ -4,7 +4,7 @@ namespace Square.Images.Metadata;
 
 internal static class ImageOrientationTransform
 {
-    public static Bitmap Apply(Bitmap source, ImageOrientation orientation, ImageDecoderOptions options)
+    public static Bitmap Apply(Bitmap source, ImageOrientation orientation, ImageDecoderOptions options, CancellationToken cancellationToken = default)
     {
         if (orientation == ImageOrientation.Normal) return source;
         var swapsAxes = orientation is ImageOrientation.Transpose or ImageOrientation.Rotate90 or
@@ -15,13 +15,17 @@ internal static class ImageOrientationTransform
         Bitmap? result = null;
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             result = new Bitmap(width, height);
             for (var y = 0; y < height; y++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
                 for (var x = 0; x < width; x++)
                 {
                     var (sourceX, sourceY) = SourceCoordinate(x, y, source.Width, source.Height, orientation);
                     source.GetPixel(sourceX, sourceY).CopyTo(result.GetPixel(x, y));
                 }
+            }
             source.Dispose();
             return result;
         }

@@ -1,23 +1,16 @@
 namespace Square.Images.Jpeg;
 
-internal sealed class JpegBitReader
+internal ref struct JpegBitReader(ReadOnlySpan<byte> data)
 {
-    private readonly byte[] _data;
+    private readonly ReadOnlySpan<byte> _data = data;
     private int _offset;
     private ulong _bits;
     private int _count;
-    private bool _marker;
     private int _markerValue;
-
-    public JpegBitReader(ReadOnlySpan<byte> data, int offset)
-    {
-        _data = data.ToArray();
-        _offset = offset;
-    }
 
     private void Fill()
     {
-        while (_count <= 24 && !_marker)
+        while (_count <= 24 && _markerValue == 0)
         {
             if (_offset >= _data.Length) return;
             var value = _data[_offset++];
@@ -27,8 +20,7 @@ internal sealed class JpegBitReader
                 _count += 8;
                 continue;
             }
-            if (_offset >= _data.Length) throw new InvalidDataException("JPEG entropy data is truncated after 0xFF.");
-            var next = _data[_offset++];
+            var next = ReadMarkerSuffix();
             if (next == 0)
             {
                 _bits = (_bits << 8) | 0xFF;
@@ -36,7 +28,6 @@ internal sealed class JpegBitReader
             }
             else
             {
-                _marker = true;
                 _markerValue = 0xFF00 | next;
                 break;
             }
@@ -56,12 +47,12 @@ internal sealed class JpegBitReader
         var code = 0;
         for (var length = 1; length <= 16; length++)
         {
-            if (_count < length) Fill();
-            if (_count < length) throw new InvalidDataException("JPEG entropy data is truncated.");
+            if (_count == 0) Fill();
+            if (_count == 0) throw new InvalidDataException("JPEG entropy data is truncated.");
             var bit = (int)((_bits >> (_count - 1)) & 1UL);
             _count--;
             code = (code << 1) | bit;
-            if (code <= table.MaxCode[length])
+            if (code >= table.MinCode[length] && code <= table.MaxCode[length])
             {
                 var index = table.ValueOffset[length] + (code - table.MinCode[length]);
                 return table.Values[index];
@@ -70,37 +61,40 @@ internal sealed class JpegBitReader
         throw new InvalidDataException("JPEG Huffman code is invalid.");
     }
 
-    public int Extend(int value, int length)
+    public int ReceiveSigned(int length)
     {
         if (length == 0) return 0;
-        var extended = value;
+        var extended = Receive(length);
         if (extended < (1 << (length - 1))) extended -= (1 << length) - 1;
         return extended;
     }
 
     public void CheckRestart(int expected)
     {
-        if (_marker)
+        if (_count >= 8) throw new InvalidDataException("JPEG has extra entropy data before a restart marker.");
+        var marker = _markerValue;
+        if (marker == 0)
         {
-            if (_markerValue != expected) throw new InvalidDataException("JPEG restart marker was expected.");
-            ResetState();
-            return;
+            if (_offset >= _data.Length || _data[_offset++] != 0xFF)
+                throw new InvalidDataException("JPEG restart marker is missing.");
+            marker = 0xFF00 | ReadMarkerSuffix();
         }
+        if (marker != expected) throw new InvalidDataException("JPEG restart markers are out of sequence.");
         _bits = 0;
         _count = 0;
-        while (_offset < _data.Length && _data[_offset] != 0xFF) _offset++;
-        if (_offset + 1 >= _data.Length) throw new InvalidDataException("JPEG restart marker is missing.");
-        var marker = 0xFF00 | _data[_offset + 1];
-        _offset += 2;
-        if (marker != expected) throw new InvalidDataException("JPEG restart marker was expected.");
-        ResetState();
+        _markerValue = 0;
     }
 
-    private void ResetState()
+    public void CheckEnd()
     {
-        _bits = 0;
-        _count = 0;
-        _marker = false;
-        _markerValue = 0;
+        if (_offset != _data.Length || _count >= 8 || _markerValue != 0)
+            throw new InvalidDataException("JPEG has extra entropy data after a scan.");
+    }
+
+    private byte ReadMarkerSuffix()
+    {
+        while (_offset < _data.Length && _data[_offset] == 0xFF) _offset++;
+        if (_offset >= _data.Length) throw new InvalidDataException("JPEG entropy data is truncated after 0xFF.");
+        return _data[_offset++];
     }
 }
