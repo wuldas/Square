@@ -38,6 +38,7 @@
   </PropertyGroup>
 
   <PropertyGroup>
+    <SquareTargetPlatform Condition="'$(SquareTargetPlatform)' == '' and '$(RuntimeIdentifier)' == 'browser-wasm'">Browser</SquareTargetPlatform>
     <SquareTargetPlatform Condition="'$(SquareTargetPlatform)' == '' and '$(TargetFramework)' == 'net10.0-android'">Android</SquareTargetPlatform>
     <SquareTargetPlatform Condition="'$(SquareTargetPlatform)' == '' and '$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.StartsWith('android-'))">Android</SquareTargetPlatform>
     <SquareTargetPlatform Condition="'$(SquareTargetPlatform)' == '' and '$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.Contains('linux'))">X11</SquareTargetPlatform>

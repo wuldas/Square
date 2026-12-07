@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RootNamespace>Square.Sample.WebServer</RootNamespace>
+    <SquareDefaultElementNamespace>urn:square:ui</SquareDefaultElementNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Square.Hosting.WebAssembly\Square.Hosting.WebAssembly.csproj" />
+    <ProjectReference Include="..\..\src\Square.Compiler\Square.Compiler.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" SetTargetFramework="TargetFramework=netstandard2.0" />
+    <AdditionalFiles Include="..\Square.Sample.WebServer\Components\*.sqv" Link="Components\%(Filename)%(Extension)" />
+    <Compile Include="..\Square.Sample.WebServer\Components\HtmlSampleElements.cs" Link="Components\HtmlSampleElements.cs" />
+    <Content Include="..\Square.Sample.WebServer\Assets\animated-demo.gif" Link="wwwroot\Assets\animated-demo.gif" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Import Project="..\..\src\Square.Hosting.WebAssembly\buildTransitive\Square.Hosting.WebAssembly.targets" />
+</Project>

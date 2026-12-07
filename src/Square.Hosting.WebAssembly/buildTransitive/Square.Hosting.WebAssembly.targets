@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <_SquareWebAssemblyScript Condition="Exists('$(MSBuildThisFileDirectory)..\square.js')">$(MSBuildThisFileDirectory)..\square.js</_SquareWebAssemblyScript>
+    <_SquareWebAssemblyScript Condition="'$(_SquareWebAssemblyScript)' == ''">$(MSBuildThisFileDirectory)..\content\square.js</_SquareWebAssemblyScript>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(RuntimeIdentifier)' == 'browser-wasm'">
+    <Content Include="$(_SquareWebAssemblyScript)" Link="wwwroot\square.js" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

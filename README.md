@@ -1,8 +1,8 @@
 # Square
 
-Square 是一个用 C# 编写的跨平台桌面 UI 框架，主要在 Windows 和使用 X11 的 Linux 上验证，也可在 macOS 上运行。项目处于实验阶段，API 和模板语法可能调整。
+Square 是一个用 C# 编写的跨平台 UI 框架，主要在 Windows 和使用 X11 的 Linux 上验证，也可在 macOS 上运行，并提供浏览器 WebAssembly 语义 DOM 路线。项目处于实验阶段，API 和模板语法可能调整。
 
-Square 提供两种组件模板。`.sqv` 借鉴 Vue 的写法，`.sqx` 使用 Square 自己的语法。模板用标签描述界面结构，用 C# 编写逻辑，用 CSS 定义样式。构建时模板会编译为 C# 组件，运行时由 Square 绘制界面。
+Square 提供两种组件模板。`.sqv` 借鉴 Vue 的写法，`.sqx` 使用 Square 自己的语法。模板用标签描述界面结构，用 C# 编写逻辑，用 CSS 定义样式。构建时模板会编译为 C# 组件，运行时由 Square 绘制界面：桌面宿主使用原生窗口与绘制后端；浏览器宿主通过 .NET WebAssembly 运行相同的组件逻辑，再生成语义 HTML/CSS，由浏览器布局并呈现。
 
 ## 创建独立应用
 
@@ -78,6 +78,17 @@ dotnet run --project MyApp
 ```bash
 dotnet run --project samples/Square.Sample.Vue/Square.Sample.Vue.csproj
 ```
+
+浏览器 WebAssembly 示例（仓库项目引用，需 `wasm-tools` workload 及根构建配置要求的 .NET 10 servicing 运行时）：
+
+```powershell
+dotnet workload install wasm-tools
+dotnet publish samples/Square.Sample.WebAssembly/Square.Sample.WebAssembly.csproj -c Release
+$wasmRoot = (Resolve-Path samples/Square.Sample.WebAssembly/bin/Release/net10.0/publish/wwwroot).Path
+dotnet run --project samples/Square.Sample.WebServer/Square.Sample.WebServer.csproj -c Release -- --wasm-dir $wasmRoot
+```
+
+访问启动地址的 `/`、`/?page=/html-elements` 或 `/?page=/hello/WASM`。组件状态与 `click`/`input`/`change` handler 在浏览器执行，事件无需 POST 或服务器会话；异步外部状态完成后显式调用 `SquareWebAssemblyHost.Refresh()`。默认是 Mono WASM runtime 执行托管 IL，完整 WASM AOT 尚未验证。独立的 `Square.Web.slnx` 包含浏览器样例与集成测试，普通桌面解决方案不要求安装该 workload。静态部署、挂载 API、`SQUARE_WASM_APP` 浏览器测试及保留的服务器 API 见 [WebAssembly 与 Web Hosting](docs/Web-Hosting.md)。
 
 开发时可用 `dotnet watch` 在 Debug 模式下热更新 C#、模板和组件样式。在此示例中，修改模板结构会保留根组件的状态。内部控件会重建，焦点或滚动位置可能重置。[热更新用法](<docs/Getting-Started.md#33-构建和运行>)
 
@@ -184,7 +195,7 @@ pwsh -NoProfile -File samples/Square.Sample.PerfComparison/Run-Comparison.ps1 -S
 - [总体架构](<docs/Architecture.md>)与 [API 参考](<docs/API-Reference.md>)
 - [CSS 支持范围](<docs/CSS-Support.md>)、[布局](<docs/Layout.md>)与[渲染](<docs/Rendering.md>)
 - [DevTools 调试](<docs/DevTools.md>)与[按需绘制和节能](<docs/Power-Saving.md>)
-- [Web 服务和静态 HTML](<docs/Web-Hosting.md>)
+- [浏览器 WebAssembly、Web 服务和静态 HTML](<docs/Web-Hosting.md>)
 - [开发路线](<docs/Roadmap.md>)、[贡献指南](<CONTRIBUTING.md>)与[安全问题报告](<SECURITY.md>)
 
 ## NuGet 发布

@@ -143,7 +143,7 @@ public class Link : UIElement, ITextSelectable
     /// <summary>激活链接，打开目标地址。</summary>
     protected virtual void Activate()
     {
-        if (!IsEnabled || !TryGetExternalUri(Href, out var uri)) return;
+        if (OperatingSystem.IsBrowser() || !IsEnabled || !TryGetExternalUri(Href, out var uri)) return;
         try
         {
             System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo

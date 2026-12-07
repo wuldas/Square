@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>true</IsPackable>
+    <IsAotCompatible>true</IsAotCompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <Description>Browser WebAssembly host for Square components and semantic HTML</Description>
+    <PackageTags>$(PackageTags);webassembly;browser;html</PackageTags>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Square.Native.Html\Square.Native.Html.csproj" />
+    <None Update="buildTransitive\Square.Hosting.WebAssembly.targets" Pack="true" PackagePath="buildTransitive\$(PackageId).targets" />
+    <None Update="square.js" Pack="true" PackagePath="content\" />
+  </ItemGroup>
+</Project>

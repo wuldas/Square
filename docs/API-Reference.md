@@ -1091,7 +1091,9 @@ public sealed class PropertyStore
 
 ---
 
-## 4.1. Square.Native.Html — 本地静态 HTML 加载
+## 4.1. Square.Native.Html — 语义 HTML 与共享页面会话
+
+### HtmlLoader — 桌面本地 HTML 加载
 
 ```csharp
 namespace Square.Native.Html;
@@ -1103,6 +1105,59 @@ public static class HtmlLoader
 ```
 
 可选包中的同步文件入口；相对路径基于 `AppContext.BaseDirectory`。返回标准 HTML parser 纠正后的真实 html/head/body 原生树，保留有序 `Square.UI.Text` 与已有 SVG 类型。CSS link 与内联 style 的相对 `@import` 基于 HTML 文件目录；作者样式由返回根的生成资源生命周期管理。无 script/on*、无运行时 SQX/SQV 编译；未知标签/namespace、远程 stylesheet URL 和条件 stylesheet media 明确失败。先 `window.Load(root)`，再按 `ComponentMount` API 挂载编译组件。详见 [本地静态 HTML 外壳](Web-Hosting.md#8-本地静态-html-外壳与编译组件挂载)。
+
+### HtmlExporter / HtmlPageSession
+
+```csharp
+namespace Square.Native.Html;
+
+public static class HtmlExporter
+{
+    public static HtmlExportResult Export(Square.UI.Element root, HtmlExportOptions? options = null);
+    public static HtmlExportResult Export(Square.UI.Document document, HtmlExportOptions? options = null);
+}
+
+public sealed class HtmlPageSession : IDisposable
+{
+    public HtmlPageSession(Square.UI.Element page);
+    public Square.UI.Element Page { get; }
+    public long Revision { get; }
+    public HtmlExportResult Render(HtmlExportOptions? options = null);
+    public HtmlPageUpdate? Dispatch(HtmlPageEvent request, HtmlExportOptions? options = null);
+    public void Dispose();
+}
+
+public sealed record HtmlPageEvent(
+    long Revision, int ElementId, string Type, string? Value = null, bool? Checked = null);
+public sealed record HtmlPageUpdate(HtmlExportResult Export, long Revision, bool DefaultPrevented);
+```
+
+`HtmlExporter` 生成 `Html`、`BodyHtml`、`Css` 与 `Diagnostics`，调用方管理树的生命周期。`HtmlExportOptions` 控制标题、语言、完整文档、基线 CSS、inline style、外部 stylesheet、附加 CSS 与交互元数据；默认导出完整静态文档。
+
+`HtmlPageSession` 独占新的页面实例，构建并触发 Attached/Loaded。`Render` 排空文档 Dispatcher、Reconciler 与 CSS 待处理工作；`Dispatch` 依据 `data-square-id` 同步表单值、派发 `click`/`input`/`change` 并返回更新。过期修订号、禁用节点、未知目标或无监听的事件返回 null，不消耗修订号；成功交互递增 `Revision`，`DefaultPrevented` 表示 handler 是否阻止默认动作。两者都复制传入的 options，固定输出交互片段（`EnableInteractions=true`、`IncludeDocument=false`、`StylesheetHref=null`）。
+
+所有会话操作由宿主串行执行；会话不创建专用线程或事件循环。`Dispose` 卸载页面并永久释放绑定、生成资源、CSS scope 与文档 Store，重复调用无效果；释放后 `Render` 抛 `ObjectDisposedException`，`Dispatch` 返回 null。浏览器和服务器宿主复用此类，文件加载入口仍按桌面文件系统语义工作。
+
+## 4.2. Square.Hosting.WebAssembly — 浏览器 DOM 宿主
+
+```csharp
+namespace Square.Hosting.WebAssembly;
+
+[System.Runtime.Versioning.SupportedOSPlatform("browser")]
+public static partial class SquareWebAssemblyHost
+{
+    public static void Mount(Square.UI.Element page, Square.Native.Html.HtmlExportOptions? options = null);
+    public static void Refresh();
+    public static void Unmount();
+    public static bool Dispatch(int elementId, string type, string? value, string? checkedValue);
+}
+```
+
+API 在浏览器主线程调用；一个 .NET runtime 同时持有一个页面会话。`Mount` 先卸载旧会话再挂载新页面，`Refresh` 显式刷新异步任务或外部状态变更，`Unmount` 释放会话并清空 DOM 容器。`Dispatch` 供桥接脚本同步调用，`checkedValue` 为 `"true"`/`"false"` 或 null，返回是否阻止浏览器默认动作。
+
+宿主启动由 `square.js` 的 `await runSquare(dotnet, root = document.getElementById("app"))` 完成；它注册 `square-dom` JS 模块、运行 C# 入口并返回 `{ refresh, dispose }`。事件直接进入浏览器内的 C#，不经过 HTTP POST 或服务器 token；DOM/CSS 更新在当前事件及浏览器原生激活完成后批量提交，恢复可匹配节点的焦点、selection 与滚动。`dispose()` 同时释放会话、移除委托监听器与样式。当前使用语义 HTML/SVG 和浏览器布局，不等价于桌面 Canvas 或完整 WASM AOT。
+
+`Square.Hosting.Web` 的 `MapSquarePage`、`MapSquareStylesheet` 与 `MapSquareInteractivePage` 仍保留，分别提供服务器静态 HTML、CSS 和基于 POST/token 的服务端会话。构建、部署、浏览器验证与兼容路径见 [Web Hosting](Web-Hosting.md)。
 
 ## 5. Square.Controls — 控件
 
@@ -2839,6 +2894,9 @@ private void OnClick(Event e) { }
 | 命名空间 | 主要类型 |
 |---|---|
 | `Square.Hosting` | `DesktopApplication`, `RenderMode` |
+| `Square.Native.Html` | `HtmlLoader`, `HtmlExporter`, `HtmlExportOptions`, `HtmlExportResult`, `HtmlPageSession`, `HtmlPageEvent`, `HtmlPageUpdate` |
+| `Square.Hosting.WebAssembly` | `SquareWebAssemblyHost` |
+| `Square.Hosting.Web` | `SquareWebEndpointRouteBuilderExtensions`, `SquareWebPageOptions`, `SquareWebInteractivePageOptions` |
 | `Square.Runtime` | `Application`, `Dispatcher`, `IComponentLifecycle` |
 | `Square.Runtime.Binding` | `ObservableValue<T>`, `ObservableCollection<T>`, `PropAttribute` |
 | `Square.Runtime.Signals` | `Signal<T>`, `SignalHub` |

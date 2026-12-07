@@ -183,7 +183,7 @@ public abstract partial class HTMLElement
     /// </summary>
     private static void ActivateSafeHref(string? href)
     {
-        if (string.IsNullOrWhiteSpace(href)) return;
+        if (OperatingSystem.IsBrowser() || string.IsNullOrWhiteSpace(href)) return;
         if (!Uri.TryCreate(href, UriKind.Absolute, out var uri) ||
             uri.Scheme is not ("http" or "https" or "mailto")) return;
         try

@@ -1,5 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.StaticFiles;
+using Microsoft.Extensions.FileProviders;
 using Square.Graphics.Codecs;
 using Square.Hosting;
 using Square.Hosting.Web;
@@ -13,6 +15,17 @@ if (HasOption(args, "--desktop"))
 
 var builder = WebApplication.CreateBuilder(args);
 var app = builder.Build();
+
+if (GetOption(args, "--wasm-dir") is { } wasmDirectory)
+{
+    using var files = new PhysicalFileProvider(Path.GetFullPath(wasmDirectory));
+    var contentTypes = new FileExtensionContentTypeProvider();
+    contentTypes.Mappings[".dat"] = "application/octet-stream";
+    app.UseDefaultFiles(new DefaultFilesOptions { FileProvider = files });
+    app.UseStaticFiles(new StaticFileOptions { FileProvider = files, ContentTypeProvider = contentTypes });
+    app.Run();
+    return;
+}
 
 app.MapSquareInteractivePage<Main>("/", options =>
 {

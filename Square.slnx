@@ -13,6 +13,7 @@
   <Project Path="src/Square.DevTools/Square.DevTools.csproj" />
   <Project Path="src/Square.Native.Html/Square.Native.Html.csproj" />
   <Project Path="src/Square.Hosting.Web/Square.Hosting.Web.csproj" />
+  <Project Path="src/Square.Hosting.WebAssembly/Square.Hosting.WebAssembly.csproj" />
   <Project Path="src/Square.Backends.Vulkan/Square.Backends.Vulkan.csproj" />
   <Project Path="src/Square.Backends.Skia/Square.Backends.Skia.csproj" />
   <Project Path="src/Square.Backends.Direct2D/Square.Backends.Direct2D.csproj" />

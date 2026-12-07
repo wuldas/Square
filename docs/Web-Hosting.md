@@ -1,15 +1,76 @@
-# Web Server、静态 HTML 与交互页面
+# 浏览器 WebAssembly、Web Server 与静态 HTML
 
-> Document Revision: 0.2
+> Document Revision: 0.3
 
-Square 的 Web Server 模式由两个可选包组成：
+Square 的浏览器交互路线使用 WebAssembly：编译好的 C# 组件、响应式状态与事件 handler 在浏览器中的 .NET runtime 执行，生成语义 HTML/CSS 并提交到真实 DOM。浏览器负责布局、文字和原生表单外观；当前路线不使用 Canvas 绘制桌面界面。
 
-- `Square.Native.Html`：将已经求值的 `Element Tree` 生成语义 HTML/CSS，也可将本地无脚本 HTML/CSS 文件加载为原生树。
-- `Square.Hosting.Web`：把组件工厂映射为 ASP.NET Core 静态或交互 endpoint。
+仓库中的相关工程分工如下：
 
-它不是 WASM，也不会引入 JavaScript 引擎。`.sqx` / `.sqv` 仍由现有 Source Generator 编译为 C# 组件。
+- `Square.Native.Html`：从已求值的 `Element Tree` 生成语义 HTML/CSS，提供无窗口共享页面会话；另保留桌面本地 HTML/CSS 文件加载。
+- `Square.Hosting.WebAssembly`：浏览器主线程宿主与 DOM 桥接脚本。当前按仓库项目引用使用，本文不代表新增宿主已发布到 NuGet。
+- `Square.Hosting.Web`：兼容现有 ASP.NET Core 静态页面和服务端交互 endpoint。
 
-## 1. 基本用法
+`.sqx` / `.sqv` 仍由 Source Generator 编译为 C# 组件；浏览器桥接脚本不解释模板，也不引入 Vue 运行时。
+
+## 1. 浏览器 WebAssembly
+
+### 启动与挂载
+
+浏览器应用使用 `Microsoft.NET.Sdk.WebAssembly`，引用 `Square.Hosting.WebAssembly`，并按现有方式引用编译器 Analyzer 和模板 `AdditionalFiles`。仓库项目引用另需导入宿主的 [buildTransitive targets](../src/Square.Hosting.WebAssembly/buildTransitive/Square.Hosting.WebAssembly.targets)，把 `square.js` 复制到静态资源根目录；完整配置见 [WASM 样例工程](../samples/Square.Sample.WebAssembly/Square.Sample.WebAssembly.csproj)。
+
+C# 入口挂载新的编译组件实例：
+
+```csharp
+using Square.Hosting.WebAssembly;
+using Square.Sample.WebServer.Components;
+
+[assembly: System.Runtime.Versioning.SupportedOSPlatform("browser")]
+
+SquareWebAssemblyHost.Mount(new Main());
+```
+
+入口程序集显式标注 `SupportedOSPlatform("browser")`，使平台分析器识别浏览器专属 API 调用；当前 SDK 不会替应用自动添加此注解。静态 HTML 提供 `<div id="app"></div>` 和 `<script type="module" src="./main.js"></script>`；`main.js` 先创建 runtime 并注册 DOM 导入，再执行 C# 入口：
+
+```javascript
+import { dotnet } from "./_framework/dotnet.js";
+import { runSquare } from "./square.js";
+
+const square = await runSquare(dotnet);
+```
+
+`runSquare` 的第二个参数可指定实际挂载容器，默认查找 `#app`。一个 runtime 当前持有一个页面会话；再次 `Mount` 会释放旧页面。`click`、`input`、`change` 同步进入 C#，同步表单值、执行 handler 并刷新 Dispatcher/Reconciler/CSS，在当前事件及浏览器原生激活完成后，批量替换根 DOM 并更新 CSS，恢复可匹配元素的焦点、文本 selection 和滚动位置。页面事件不发 JSON POST，也没有服务端会话 token。
+
+事件返回后才完成的异步任务、定时器或其他外部状态变更，需要在浏览器主线程显式调用 `SquareWebAssemblyHost.Refresh()`；JS 可调用返回控制器的 `square.refresh()`。当前没有自动帧循环。C# `Unmount()` 释放页面生命周期、绑定、生成资源、Store 与 CSS scope；宿主退出时调用 `square.dispose()`，同时移除 DOM 监听器和宿主样式。
+
+状态保存在浏览器内存，刷新页面重新创建组件。运行资源加载完成后，本地 UI 交互不依赖事件服务器；业务 HTTP 请求、图片获取和完整页面导航仍按浏览器网络行为执行，当前不包含离线缓存安装机制。
+
+### 发布与浏览器测试
+
+安装仓库 `global.json` 对应的 .NET SDK、匹配根构建配置所固定版本的 .NET 10 servicing 运行时，以及 WebAssembly workload。发布工具和 ILLink 也需要能找到匹配的运行时，仅安装较早的 .NET 10 运行时可能不足。
+
+```powershell
+dotnet workload install wasm-tools
+dotnet publish samples/Square.Sample.WebAssembly/Square.Sample.WebAssembly.csproj -c Release
+$wasmRoot = (Resolve-Path samples/Square.Sample.WebAssembly/bin/Release/net10.0/publish/wwwroot).Path
+dotnet run --project samples/Square.Sample.WebServer/Square.Sample.WebServer.csproj -c Release -- --wasm-dir $wasmRoot
+```
+
+默认发布静态根目录为 `samples/Square.Sample.WebAssembly/bin/Release/net10.0/publish/wwwroot`，包含 `index.html`、`main.js`、`square.js` 和 `_framework`。上面的 `--wasm-dir` 分支只托管静态产物，不创建服务器交互会话。也可通过其他 HTTP 静态服务器部署整个目录；需提供 `.wasm` 的 `application/wasm` MIME 类型和 `.dat` 的 `application/octet-stream` 类型，不直接用 `file://` 打开 HTML。访问 `/` 打开主页，`/?page=/html-elements` 打开混合 HTML/SVG/UI 对照页，`/?page=/hello/WASM` 打开参数页面。样例复用 WebServer 的全部 `.sqv`，GIF 作为静态资源复制。
+
+默认使用 Mono WebAssembly runtime 执行托管 IL，不代表组件代码已经完整编译为 WASM AOT。`-p:RunAOTCompilation=true` 是显式可选的 SDK AOT 路线，目前未验证；桌面 NativeAOT 的发布结果不能作为浏览器 AOT 验证。
+
+`Square.Web.slnx` 包含 WASM 样例和浏览器测试。普通 `Square.slnx` 只纳入宿主库，不要求安装 `wasm-tools` 来构建浏览器样例。浏览器集成测试需要先发布应用、构建测试工程并安装 Playwright Chromium：
+
+```powershell
+dotnet build tests/Square.Hosting.WebAssembly.Tests/Square.Hosting.WebAssembly.Tests.csproj -c Release
+pwsh tests/Square.Hosting.WebAssembly.Tests/bin/Release/net10.0/playwright.ps1 install chromium
+$env:SQUARE_WASM_APP = (Resolve-Path samples/Square.Sample.WebAssembly/bin/Release/net10.0/publish/wwwroot).Path
+dotnet test tests/Square.Hosting.WebAssembly.Tests/Square.Hosting.WebAssembly.Tests.csproj -c Release --no-build --filter "Category=ChromiumIntegration"
+```
+
+测试覆盖表单、响应式文本与列表、焦点、HTML/SVG 页面及浏览器导航；还在资源加载后停止静态服务器并置为离线，检查本地交互产生零网络请求。测试依赖环境缺失时应报告未执行，不能据此认定浏览器链路已通过。
+
+### 1.1 兼容的服务器静态页面
 
 ```csharp
 using Square.Hosting.Web;
@@ -33,9 +94,9 @@ app.Run();
 
 每个请求都会创建新的组件实例。Element Tree、绑定、响应式状态和 CSS scope 不会跨请求共享，请勿返回全局单例组件。
 
-### 1.1 交互页面
+### 1.2 兼容的服务器交互页面
 
-需要让浏览器事件回到现有 C# handler 时，使用显式的交互页面 API：
+需要让浏览器事件回到服务端 C# handler 时，继续使用显式的服务器交互页面 API：
 
 ```csharp
 app.MapSquareInteractivePage<Main>("/app", options =>
@@ -112,7 +173,7 @@ finally
 
 包导出与已定义的自定义元素仅输出 `IHtmlStaticRepresentation` 返回的安全静态表示；本轮不输出浏览器 `customElements.define` 注册脚本或可升级的 `is` 标记。
 
-最终已应用样式默认按完整声明集去重为 head 中的 `sq-style-*` CSS class，原始 class 仍保留；不同元素即使共享原始 class，也不会串用背景或边框。也可通过 `UseInlineStyles` 输出 inline `style`。组件样式表无需在浏览器中重新执行 Square selector/cascade。交互页面在每次事件后同时返回当前页面 CSS，不使用共享 stylesheet endpoint 表达会话动态状态。
+最终已应用样式默认按完整声明集去重为 head 中的 `sq-style-*` CSS class，原始 class 仍保留；不同元素即使共享原始 class，也不会串用背景或边框。也可通过 `UseInlineStyles` 输出 inline `style`。静态/服务器页面在服务端计算 Square selector/cascade，WASM 页面在浏览器的 .NET runtime 中计算，再交由浏览器布局。两种交互宿主每次更新都提交当前页面 CSS，不使用共享 stylesheet endpoint 表达会话动态状态。
 
 组件 `<style>` 中被 `animation-name` 引用的数值关键帧（含 `width` / `opacity`）会被安全归一化、重命名为作用域化 `sq-kf-*` 并写入 Web CSS；`UseInlineStyles` 模式同样保留关键帧定义。其他关键帧属性不会作为原始 CSS 导出。
 
@@ -147,7 +208,7 @@ app.MapSquarePage<Main>("/", options =>
 - 不自动序列化任意 `PropertyStore` 值。
 - 模板 HTML 元素受相同导出限制：拒绝 `on*`、`srcdoc`、不安全 URL/`srcset`、提供者写入的 `data-square-*` 保留属性与所有 `is` 属性；`script`/`html:script` 内容与 `src` 永不输出。
 
-## 6. 运行示例
+## 6. 服务器与桌面运行示例
 
 ```bash
 dotnet run --project samples/Square.Sample.WebServer/Square.Sample.WebServer.csproj
@@ -165,9 +226,10 @@ dotnet run --project samples/Square.Sample.WebServer/Square.Sample.WebServer.csp
 
 - `MapSquarePage` 仍生成请求时静态 HTML，不会保留状态或输出交互 runtime。
 - `MapSquareInteractivePage` 当前桥接 `click`、`input` 和 `change`，并通过替换页面根节点更新 DOM；尚不提供细粒度 DOM diff。
-- 交互会话保存在当前服务进程内。多实例部署需要粘性路由，进程重启会丢失页面状态。
-- 页面 token 是同源事件能力凭据；如果组件 handler 执行业务写操作，应用仍须按 ASP.NET Core 常规方式实施认证、授权与输入验证。
-- SignalR 主动推送、离线恢复、WASM 和通用 pointer/keyboard 事件属于独立阶段。
+- `Square.Hosting.WebAssembly` 将会话保存在浏览器内存；异步外部更新需显式 Refresh，刷新页面会丢失状态。
+- `MapSquareInteractivePage` 的会话保存在当前服务进程内。多实例部署需要粘性路由，进程重启会丢失页面状态。
+- 服务器交互的页面 token 是同源事件能力凭据；如果组件 handler 执行业务写操作，应用仍须按 ASP.NET Core 常规方式实施认证、授权与输入验证。WASM 中的业务 API 同样由应用服务端校验请求。
+- SignalR 主动推送、离线状态恢复、通用 pointer/keyboard 事件、自动异步刷新和细粒度 DOM diff 仍属后续阶段。
 - Debug 模板 Hot Reload 首期仅接入 `DesktopApplication`；已经建立的 Web interactive session 不会随 `.sqv` / `.sqx` metadata update 自动重建。
 - 浏览器布局是权威来源，输出不保证与 Software Renderer 像素完全一致。
 

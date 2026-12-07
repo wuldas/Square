@@ -15,10 +15,10 @@
 | **M3 扩展控件 + 路由** | `Square.Extensions.Routing` 窗口路由、参数、通配符、嵌套 RouterView、守卫、KeepAlive；扩展控件 | 路由可前进/后退、守卫重定向并正确切换生命周期；各控件可交互 | ✅ 完成 |
 | **M4 图形后端扩展** | Vulkan / Skia 后端完善（`IRenderContext` 不变） | 同一 Demo 切换后端渲染一致 | 🔄 Vulkan、Skia 已落地；后端合规测试起步 |
 | **M5 跨平台桌面** | Linux(X11)、macOS 平台宿主；高 DPI/高刷新率打磨 | 三桌面平台 AOT 可执行均运行 | 🔄 X11 DPI/刷新率调度与 macOS Software MVP 已落地；macOS AOT/原生验收待完成 |
-| **M6 移动端与 WebAssembly** | Android / iOS / WASM 平台层（最小实现） | 目标平台可启动并渲染基础 UI | 🔄 Android Experimental MVP 已实现，x86_64 emulator 的 IME/像素/性能/生命周期/无障碍与 Canvas/Skia/Vulkan smoke 已完成；arm64 真机待补；iOS/WASM 仍为计划 |
+| **M6 移动端与 WebAssembly** | Android / iOS / WASM 平台层（最小实现） | 目标平台可启动并渲染基础 UI | 🔄 Android Experimental MVP 已实现，x86_64 emulator 的 IME/像素/性能/生命周期/无障碍与 Canvas/Skia/Vulkan smoke 已完成；arm64 真机待补；WASM 语义 DOM 宿主与样例已实现，默认托管 IL，完整 WASM AOT 待验证；iOS 仍为计划 |
 | **M7 文本与 Canvas 完整** | BiDi、Font Fallback、Caret/Selection/HitTest 完整、标准 RichTextBox/WYSIWYG 富文本模型与渲染、Canvas `CanvasRenderingContext2D` 兼容层→DrawCommand | 复杂文本/富文本编辑与 Canvas 绘图可运行 | ⏳ 计划 |
 | **M8 工具链** | 完整 Source Generator 诊断、IDE 智能提示/补全、编译期检查、Debug Hot Reload | IDE 内 `.sqx` 报错可定位、可补全；桌面模板和组件样式可增量更新 | 🔄 桌面 Debug Hot Reload 已落地；补全与更多诊断继续推进 |
-| **M9 多目标输出** | WinUI 宿主、HTML、SVG 导出、Native UI adapter、Godot 嵌入等多目标路线 | Software、Native UI、Export、Embedded Host 四类目标边界清晰，至少两个目标形成闭环 | 🔄 Static HTML/Web Server 已形成首个 Native UI 输出闭环 |
+| **M9 多目标输出** | WinUI 宿主、HTML、SVG 导出、Native UI adapter、Godot 嵌入等多目标路线 | Software、Native UI、Export、Embedded Host 四类目标边界清晰，至少两个目标形成闭环 | 🔄 Static HTML/Web Server 已形成 Native UI 输出闭环，并新增浏览器 WASM 语义 DOM 宿主 |
 
 ---
 
@@ -110,9 +110,9 @@ M2 与架构重建完成后，以下能力作为增量落地，未归入既有 M
 - **DOM `Range` 与 `TextFragment`**：`Square.UI.Range` 提供最小 DOM Range 文本选择模型（`SetStart` / `SetEnd` / `SelectNodeContents` / `Collapse` / 边界点比较）；`Square.Rendering.TextFragment` 提供字符级命中测试（`HitTestOffset`），为富文本编辑与选择奠定基础。
 - **Software Renderer 性能优化**：`RenderContext` 缓存位图像素指针与尺寸、裁剪区域缓存（避免栈查找）、批量 BGRA 填充；`LayoutEngine` 与 `StyleAccessor` 同步优化。
 - **`DesktopApplication.RenderingMode`**：新增 `RenderMode` 枚举（`FullFrame` / `Auto` / `DirtyRegion`），控制每帧重绘策略，可通过 `--render-mode` 参数或 `SQUARE_RENDER_MODE` 环境变量配置。
-- **全平台按需节能**：默认开启 `AppWindow.PowerSavingEnabled`；Win32 单次定时器、X11 poll/eventfd、macOS AppKit 原生事件等待消除空闲帧轮询；Android 延迟 Choreographer、Godot 会话截止时间统一接入 `ApplicationSession.NextFrameDelay`。Dispatcher/Reconciler 可唤醒空闲宿主，内置编辑器上报光标截止时间，桌面最小化保留任务处理并停止绘制。Web 保留已有请求驱动模式。实现与验证边界见 [Power-Saving.md](Power-Saving.md)。
+- **全平台按需节能**：默认开启 `AppWindow.PowerSavingEnabled`；Win32 单次定时器、X11 poll/eventfd、macOS AppKit 原生事件等待消除空闲帧轮询；Android 延迟 Choreographer、Godot 会话截止时间统一接入 `ApplicationSession.NextFrameDelay`。Dispatcher/Reconciler 可唤醒空闲宿主，内置编辑器上报光标截止时间，桌面最小化保留任务处理并停止绘制。服务器 Web 保留请求驱动模式；浏览器 WASM 由 DOM 事件或显式 Refresh 驱动。实现与验证边界见 [Power-Saving.md](Power-Saving.md)。
 - **多目标渲染与宿主路线**：将后续 WinUI XAML、HTML DOM、Android UI、SVG、PDF、Godot 等目标拆分为 `Platform Host`、`Drawing Backend`、`Native UI Adapter`、`Exporter` 四类能力。完整计划见 `docs/Rendering-Targets.md`。
-- **Static HTML、Web Server 与交互 DOM**：`Square.Native.Html` 从已求值 Element Tree 生成浏览器语义 HTML，并将最终样式默认去重为 CSS class；`Square.Hosting.Web` 提供无状态 `MapSquarePage` 和保留独立页面会话的 `MapSquareInteractivePage`。交互模式已打通 `click`/`input`/`change`、原生表单值同步、C# 事件派发、Reconciler/CSS 刷新和根节点替换；不注册或替换桌面 `PlatformRegistry`，可与 Win32/X11/macOS 宿主共存。复杂绘制控件仍输出带诊断的占位节点，SignalR/WASM 和细粒度 DOM diff 属于后续阶段。
+- **WebAssembly、Static HTML 与 Web Server**：`Square.Native.Html` 从已求值 Element Tree 生成浏览器语义 HTML，将最终样式去重为 CSS class，并通过 `HtmlPageSession` 共享构建、生命周期、事件与表单同步、Reconciler/CSS 刷新。`Square.Hosting.WebAssembly` 在浏览器主线程运行编译组件，`square.js` 桥接本地 `click`/`input`/`change`，在当前事件及原生激活完成后批量替换根 DOM，并恢复焦点、selection 与滚动；事件不经 POST/token。异步外部更新需显式 Refresh。独立 `Square.Web.slnx`、复用 WebServer 模板的 WASM 样例和 `ChromiumIntegration` 浏览器测试已加入，测试包含资源加载后停止服务器再交互的零网络请求检查。当前默认 Mono WASM runtime 执行托管 IL，完整 WASM AOT 未验证。兼容的 `MapSquarePage`、`MapSquareStylesheet`、`MapSquareInteractivePage` 和桌面 `HtmlLoader` 保留；复杂绘制控件仍为诊断占位，SignalR、自动异步刷新和细粒度 DOM diff 后续推进。部署与运行命令见 [Web Hosting](Web-Hosting.md)。
 
 ---
 
@@ -138,6 +138,7 @@ M2 与架构重建已完成，`.sqv` 前端、扩展模块、截图、PNG、文�
 - Vulkan NativeAOT：Windows x64 原生发布、启动、GPU readback 与截图回归已有本地验证；持续 GPU 验收由独立工作流承接
 - M5 跨平台完善（Win32/X11/macOS Software NativeAOT 发布、启动和 renderer 截图回归已加入 CI；macOS 真实原生交互仍需持续验收；X11 已支持 Xft/物理 DPI fallback 与 XRandR 刷新率驱动调度，后续继续完善多显示器动态 DPI）
 - M6 Android：已落地非 MAUI、Canvas-first、Software-first、外部事件循环 `ApplicationSession`、统一 `PointerInput`、Activity/View host、触摸滚动、剪贴板、组合 IME、Android 原生字体回退、虚拟 accessibility tree、AndroidCanvas/AndroidSkia/Vulkan surface、独立 `Square.Android.slnx` 与 CI；x86_64 emulator 的全部非 arm64 门禁已完成，arm64 真机验证待补，实施与验收见 [Android-Platform-TODO.md](Android-Platform-TODO.md)
+- M6 WebAssembly：语义 DOM 宿主、共享页面会话和复用模板的样例已实现；继续验证浏览器矩阵、异步刷新体验及显式 WASM AOT，当前不以桌面 Canvas/NativeAOT 验收替代浏览器验证
 - M9 多目标输出：WinUI host + Software bitmap、SVG exporter、NativeUiNode 原型、Godot 嵌入宿主（见 `docs/Rendering-Targets.md`）
 - M7 标准 RichTextBox/WYSIWYG：富文本 document model、per-range style、selection/run 映射；折叠选区已支持活动样式、相邻 run 样式继承及基础加粗/下划线/斜体操作，RichText 选区已映射到文档 DOM `Range`；BiDi 与复杂文本 shaping 仍待完成
 - **常用控件补齐**：在现有 10 个第一阶段控件与 M3 扩展控件之外，按真实客户端反馈排期以下缺口：`Slider`（水平/垂直、键盘步进、拖动值提交、`change`/`input` 语义，复用指针捕获）、`ProgressBar`（确定/不确定、CSS 主题状态）、`Toast`（固定层 + 自动消失 + 队列，复用 `position: fixed` 视口布局）、`FileDialog`（Win32 `IFileOpenDialog`/macOS `NSOpenPanel`/X11 门户的安全封装，失败时回退自绘浏览）。同时补齐 `Menu`/`Dropdown` 的溢出定位（基于 fixed 视口约束）。实现遵循“先复用现有控件与 CSS 状态”的原则，不引入新的布局容器。

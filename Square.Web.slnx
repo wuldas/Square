@@ -1,0 +1,9 @@
+<Solution>
+  <Project Path="src/Square/Square.csproj" />
+  <Project Path="src/Square.Compiler/Square.Compiler.csproj" />
+  <Project Path="src/Square.Native.Html/Square.Native.Html.csproj" />
+  <Project Path="src/Square.Hosting.WebAssembly/Square.Hosting.WebAssembly.csproj" />
+  <Project Path="samples/Square.Sample.WebAssembly/Square.Sample.WebAssembly.csproj" />
+  <Project Path="tests/Square.Native.Html.Tests/Square.Native.Html.Tests.csproj" />
+  <Project Path="tests/Square.Hosting.WebAssembly.Tests/Square.Hosting.WebAssembly.Tests.csproj" />
+</Solution>
