@@ -21,6 +21,22 @@ public sealed class GlyphScanConverterTests
     }
 
     [Fact]
+    public void AsymmetricSmoothingKeepsHorizontalCoverageOnThePixelCenterScanline()
+    {
+        var outline = new GlyphOutline(1, 0.25f);
+        outline.MoveTo(0, -0.25f);
+        outline.LineTo(1, -0.25f);
+        outline.LineTo(1, -1.25f);
+        outline.LineTo(0, -1.25f);
+        outline.Close();
+
+        var natural = Assert.IsType<RasterizedGlyph>(GlyphScanConverter.Rasterize(outline.Edges, 2, symmetricSmoothing: false));
+        var symmetric = Assert.IsType<RasterizedGlyph>(GlyphScanConverter.Rasterize(outline.Edges, 2, symmetricSmoothing: true));
+        Assert.Equal(new byte[] { 191, 64, 0, 0, 0, 0, 0, 0 }, natural.Coverage);
+        Assert.Equal(new byte[] { 143, 48, 0, 0, 48, 16, 0, 0 }, symmetric.Coverage);
+    }
+
+    [Fact]
     public void OppositeContourCutsAHoleAndOverlappingContoursUseNonzeroWinding()
     {
         var outline = new GlyphOutline(1, 0);

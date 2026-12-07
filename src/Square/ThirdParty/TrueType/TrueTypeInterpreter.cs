@@ -36,6 +36,8 @@ namespace Square.ThirdParty.TrueType
         private bool iupXCalled;
         private bool iupYCalled;
         private bool isComposite;
+        private bool executingGlyph;
+        private readonly bool symmetricSmoothing;
 
         private Zone zp0;
         private Zone zp1;
@@ -56,10 +58,14 @@ namespace Square.ThirdParty.TrueType
 
         public bool GridFittingEnabled => !this.inhibitGridFitting;
 
-        private bool BothAxesInterpolated => this.iupXCalled && this.iupYCalled;
+        private bool BackwardCompatibility => this.executingGlyph &&
+            (this.state.InstructionControl & InstructionControlFlags.DisableBackwardCompatibility) == 0;
+        private bool PostIupCompatibility => this.BackwardCompatibility && this.iupXCalled && this.iupYCalled;
 
-        public TrueTypeInterpreter(int maxStack, int maxStorage, int maxFunctions, int maxInstructionDefs, int maxTwilightPoints)
+        public TrueTypeInterpreter(int maxStack, int maxStorage, int maxFunctions, int maxInstructionDefs, int maxTwilightPoints,
+            bool symmetricSmoothing = false)
         {
+            this.symmetricSmoothing = symmetricSmoothing;
             this.stack = new ExecutionStack(maxStack);
             this.storage = new int[maxStorage];
             this.functions = new InstructionStream[maxFunctions];
@@ -90,7 +96,7 @@ namespace Square.ThirdParty.TrueType
 
                 for (int i = 0; i < cvt.Length; i++)
                 {
-                    this.controlValueTable[i] = cvt[i] * scale;
+                    this.controlValueTable[i] = QuantizeF26Dot6(cvt[i] * scale);
                 }
             }
 
@@ -175,10 +181,12 @@ namespace Square.ThirdParty.TrueType
 
             try
             {
+                this.executingGlyph = true;
                 this.Execute(new StackInstructionStream(instructions, 0), false, false);
             }
             finally
             {
+                this.executingGlyph = false;
                 this.zp0 = this.zp1 = this.zp2 = this.points = default;
                 this.contours = Array.Empty<ushort>();
             }
@@ -262,7 +270,7 @@ namespace Square.ThirdParty.TrueType
                     {
                         int value = this.stack.Pop();
                         int loc = this.CheckIndex(this.stack.Pop(), this.controlValueTable.Length);
-                        this.controlValueTable[loc] = value * this.scale;
+                        this.controlValueTable[loc] = QuantizeF26Dot6(value * this.scale);
                     }
 
                     break;
@@ -445,15 +453,15 @@ namespace Square.ThirdParty.TrueType
                     case OpCode.INSTCTRL:
                     {
                         int selector = this.stack.Pop();
-                        if (selector is >= 1 and <= 2)
+                        int value = this.stack.Pop();
+                        if (selector is >= 1 and <= 3)
                         {
-                            // value is false if zero, otherwise shift the right bit into the flags
                             int bit = 1 << (selector - 1);
-                            if (this.stack.Pop() == 0)
+                            if (value == 0)
                             {
                                 this.state.InstructionControl = (InstructionControlFlags)((int)this.state.InstructionControl & ~bit);
                             }
-                            else
+                            else if (value == bit)
                             {
                                 this.state.InstructionControl = (InstructionControlFlags)((int)this.state.InstructionControl | bit);
                             }
@@ -590,7 +598,7 @@ namespace Square.ThirdParty.TrueType
                         for (int i = 0; i < this.state.Loop; i++)
                         {
                             int index = this.stack.Pop();
-                            if (this.BothAxesInterpolated)
+                            if (this.PostIupCompatibility)
                             {
                                 continue;
                             }
@@ -607,7 +615,7 @@ namespace Square.ThirdParty.TrueType
                     {
                         int end = this.stack.Pop();
                         int start = this.stack.Pop();
-                        if (this.BothAxesInterpolated) break;
+                        if (this.PostIupCompatibility) break;
                         this.CheckIndex(start, this.points.Current.Length);
                         this.CheckIndex(end, this.points.Current.Length);
                         this.ConsumeWork(Math.Max(0, end - start + 1));
@@ -1313,7 +1321,8 @@ namespace Square.ThirdParty.TrueType
                                 // SHPIX and DELTAP don't execute unless moving a composite on the
                                 // y axis or moving a previously y touched point.
                                 TouchState state = this.zp0.TouchState[pointIndex];
-                                if (!this.BothAxesInterpolated && ((composite && this.state.Freedom.Y != 0) || ((state & TouchState.Y) == TouchState.Y)))
+                                if (!this.BackwardCompatibility || (!this.PostIupCompatibility &&
+                                    ((composite && this.state.Freedom.Y != 0) || (state & TouchState.Y) != 0)))
                                 {
                                     this.MovePoint(this.zp0, pointIndex, F26Dot6ToFloat(amount));
                                 }
@@ -1336,21 +1345,15 @@ namespace Square.ThirdParty.TrueType
                         int result = 0;
                         if ((selector & 0x1) != 0)
                         {
-                            // pretend we are MS Rasterizer v35
-                            result = 35;
+                            result = 40;
                         }
 
-                        // TODO: rotation and stretching
-                        // if ((selector & 0x2) != 0)
-                        // if ((selector & 0x4) != 0)
-
-                        // we're always rendering in grayscale
-                        if ((selector & 0x20) != 0)
-                        {
-                            result |= 1 << 12;
-                        }
-
-                        // TODO: ClearType flags
+                        // OpenType GETINFO: ClearType-style hinting, fractional origins, and grayscale masks.
+                        // Legacy grayscale (selector 32) would select the wrong CVT and DELTA programs.
+                        if ((selector & 64) != 0) result |= 1 << 13;
+                        if ((selector & 1024) != 0) result |= 1 << 17;
+                        if ((selector & 2048) != 0 && this.symmetricSmoothing) result |= 1 << 18;
+                        if ((selector & 4096) != 0) result |= 1 << 19;
                         this.stack.Push(result);
                     }
 
@@ -1714,15 +1717,15 @@ namespace Square.ThirdParty.TrueType
         private void ShiftPoints(Vector2 displacement, bool byPixels)
         {
             bool inTwilight = this.zp0.IsTwilight || this.zp1.IsTwilight || this.zp2.IsTwilight;
-            if (byPixels) displacement.X = 0;
+            if (byPixels && this.BackwardCompatibility) displacement.X = 0;
             for (int i = 0; i < this.state.Loop; i++)
             {
                 int pointIndex = this.stack.Pop();
                 // FreeType applies the grayscale compatibility restrictions to SHPIX only.
-                if (byPixels && !inTwilight)
+                if (byPixels && !inTwilight && this.BackwardCompatibility)
                 {
                     bool touchedY = (this.zp2.TouchState[pointIndex] & TouchState.Y) != 0;
-                    if (this.BothAxesInterpolated || !(touchedY || (this.isComposite && this.state.Freedom.Y != 0))) continue;
+                    if (this.PostIupCompatibility || !(touchedY || (this.isComposite && this.state.Freedom.Y != 0))) continue;
                 }
                 this.MovePoint(this.zp2, pointIndex, displacement);
             }
@@ -1737,7 +1740,7 @@ namespace Square.ThirdParty.TrueType
         {
             // Grayscale hinting preserves horizontal positioning on simple glyphs. Touch flags
             // still follow the freedom vector so IUP can interpolate each axis independently.
-            if (!this.isComposite) displacement.X = 0;
+            if (this.BackwardCompatibility && !this.isComposite) displacement.X = 0;
             zone.Current[index].Point += this.GrayscaleDisplacement(displacement);
             zone.TouchState[index] |= this.GetTouchState();
         }
@@ -1746,11 +1749,14 @@ namespace Square.ThirdParty.TrueType
         {
             // Late pixel-pattern adjustments can flatten curves after IUP has fitted both axes.
             // Preserve the fitted positions while still executing the instruction and marking touches.
-            return this.BothAxesInterpolated ? Vector2.Zero : displacement;
+            return this.PostIupCompatibility ? Vector2.Zero : displacement;
         }
 
         private float Round(float value)
         {
+            // The grid rounding instructions consume a 26.6 distance. A design coordinate
+            // just below a half pixel can already be exactly halfway in the VM's precision.
+            value = QuantizeF26Dot6(value);
             switch (this.state.RoundState)
             {
                 case RoundMode.ToGrid:
@@ -1842,7 +1848,7 @@ namespace Square.ThirdParty.TrueType
 
         private void InterpolateUntouchedPoints(bool horizontal)
         {
-            if (this.BothAxesInterpolated) return;
+            if (this.PostIupCompatibility) return;
             this.ConsumeWork(Math.Max(0, this.points.Current.Length - 4));
             this.iupXCalled |= horizontal;
             this.iupYCalled |= !horizontal;
@@ -1929,6 +1935,8 @@ namespace Square.ThirdParty.TrueType
 
         private static float F26Dot6ToFloat(int value) => value / 64.0f;
 
+        private static float QuantizeF26Dot6(float value) => MathF.Round(value * 64, MidpointRounding.AwayFromZero) / 64;
+
         private static int FloatToF26Dot6(float value) => (int)Math.Round(value * 64.0f);
 
         private static ref float Coordinate(ControlPoint[] points, int index, bool horizontal) =>
@@ -1953,7 +1961,8 @@ namespace Square.ThirdParty.TrueType
         {
             None,
             InhibitGridFitting = 0x1,
-            UseDefaultGraphicsState = 0x2
+            UseDefaultGraphicsState = 0x2,
+            DisableBackwardCompatibility = 0x4
         }
 
         [Flags]

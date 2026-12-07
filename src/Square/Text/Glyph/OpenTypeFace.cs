@@ -109,6 +109,18 @@ internal sealed class OpenTypeFace
         return new Rect(bounds.XBearing * scale, -bounds.YBearing * scale, bounds.Width * scale, -bounds.Height * scale);
     }
 
+    internal Rect GetLayoutInkBounds(ushort index, float size)
+    {
+        if (size is > 0 and <= GlyphScanConverter.MaxDimension && _gridFitter.Value != null)
+        {
+            // Use the same fitted outline and pixel box as paint, without allocating a bitmap during layout.
+            var outline = new GlyphOutline(1, 0);
+            if (TryDrawGridFittedGlyph(index, size, outline) &&
+                GlyphScanConverter.GetPixelBounds(outline.Edges) is { IsEmpty: false } ink) return ink;
+        }
+        return GetBounds(index, size);
+    }
+
     internal FontMetrics GetMetrics(float size)
     {
         var scale = size / UnitsPerEm;

@@ -17,6 +17,7 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
     private readonly Queue<LayoutKey> _order = [];
     private readonly Dictionary<FontEntry, HarfBuzzSharp.Font> _shapers = [];
     private readonly GlyphMaskCache _coverage = new();
+    private readonly GlyphLruCache<(FontEntry Face, ushort Glyph, float Size), Rect> _inkBounds = new(4096, 4096 * 16);
     private int _cachedCharacters;
     private int _fontGeneration = -1;
     private IReadOnlyList<string>? _defaultFallbacks;
@@ -98,6 +99,7 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
         _order.Clear();
         _cachedCharacters = 0;
         _coverage.Clear();
+        _inkBounds.Clear();
         foreach (var shaper in _shapers.Values) shaper.Dispose();
         _shapers.Clear();
         _fontGeneration = generation;
@@ -187,7 +189,15 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
         var info = face.AcquireFontInfo()!;
         size = Math.Max(1, size);
         for (var i = 0; i < glyphs.Length; i++)
-            bounds[i] = info.GetBounds(glyphs[i], size);
+        {
+            var key = (face, glyphs[i], size);
+            if (!_inkBounds.TryGet(key, out var ink))
+            {
+                ink = info.GetLayoutInkBounds(glyphs[i], size);
+                _inkBounds.Add(key, ink, 16);
+            }
+            bounds[i] = ink;
+        }
     }
 
     private readonly record struct LayoutKey(string Text, string Family, float Size, FontWeight Weight, FontStyle Style,

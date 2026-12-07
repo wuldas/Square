@@ -72,6 +72,25 @@ public sealed class SkiaTextLayoutTests
         Assert.Equal(expected.GetSelectionRects(0, layout.Text.Length), actual.GetSelectionRects(0, layout.Text.Length));
     }
 
+    [Theory]
+    [Trait("Category", "WindowsRenderingMetrics")]
+    [InlineData("音", 11)]
+    [InlineData("音效", 12)]
+    public void HintedHanInkUsesTheSamePixelBoundsAsSkia(string text, int size)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        const string family = "Microsoft YaHei UI";
+        using var face = SKTypeface.FromFamilyName(family);
+        if (face?.FamilyName != family) return;
+        var layout = new TextLayout(text, new Font(family, size));
+        ITextLayoutSnapshot expected;
+        using (TextLayoutProviderContext.Push(new SkiaBackendFactory().TextLayoutProvider))
+            Assert.True(layout.TryGetAuthoritativeSnapshot(out expected));
+        using var scope = TextLayoutProviderContext.Push(new RenderBackendFactory().TextLayoutProvider);
+        Assert.True(layout.TryGetAuthoritativeSnapshot(out var actual));
+        Assert.Equal(expected.InkBounds, actual.InkBounds);
+    }
+
     [Fact]
     public async Task LargeLayoutReusesItsSnapshotUntilInputsChange()
     {

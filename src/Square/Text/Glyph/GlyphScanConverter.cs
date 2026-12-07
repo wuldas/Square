@@ -1,4 +1,5 @@
 using System.Buffers;
+using Square.Graphics;
 
 namespace Square.Text.Glyph;
 
@@ -8,30 +9,41 @@ internal static class GlyphScanConverter
 
     internal static RasterizedGlyph EmptyMask(float advance) => CreateGlyph(0, 0, 0, 0, 0, advance, []);
 
-    internal static RasterizedGlyph? Rasterize(List<GlyphOutline.Edge> edges, float advance)
+    internal static Rect? GetPixelBounds(List<GlyphOutline.Edge> edges)
     {
-        if (edges.Count == 0) return EmptyMask(advance);
+        if (edges.Count == 0) return Rect.Empty;
 
         var minX = float.PositiveInfinity;
         var maxX = float.NegativeInfinity;
+        var minY = float.PositiveInfinity;
         var maxY = float.NegativeInfinity;
         foreach (var edge in edges)
         {
             minX = Math.Min(minX, Math.Min(edge.Top.X, edge.Bottom.X));
             maxX = Math.Max(maxX, Math.Max(edge.Top.X, edge.Bottom.X));
+            minY = Math.Min(minY, edge.Top.Y);
             maxY = Math.Max(maxY, edge.Bottom.Y);
         }
         var left = Math.Floor(minX);
         var right = Math.Ceiling(maxX);
-        edges.Sort(static (a, b) => a.Top.Y.CompareTo(b.Top.Y));
-        var top = Math.Floor(edges[0].Top.Y);
+        var top = Math.Floor(minY);
         var bottom = Math.Ceiling(maxY);
         if (!double.IsFinite(left + right + top + bottom) ||
             left < int.MinValue || right > int.MaxValue || top < int.MinValue || bottom > int.MaxValue ||
             right - left > MaxDimension || bottom - top > MaxDimension) return null;
 
-        var width = (int)(right - left);
-        var height = (int)(bottom - top);
+        return new Rect((int)left, (int)top, (int)(right - left), (int)(bottom - top));
+    }
+
+    internal static RasterizedGlyph? Rasterize(List<GlyphOutline.Edge> edges, float advance, bool symmetricSmoothing = true)
+    {
+        if (edges.Count == 0) return EmptyMask(advance);
+        if (GetPixelBounds(edges) is not { } bounds) return null;
+        var left = (int)bounds.X;
+        var top = (int)bounds.Y;
+        var width = (int)bounds.Width;
+        var height = (int)bounds.Height;
+        edges.Sort(static (a, b) => a.Top.Y.CompareTo(b.Top.Y));
         var stride = (width + 3) & ~3;
         var coverage = new byte[stride * height];
         Crossing[]? rented = null;
@@ -40,14 +52,14 @@ internal static class GlyphScanConverter
         Span<double> row = width <= 256 ? stackalloc double[width] : new double[width];
         try
         {
-            ScanRows(edges, active, row, left, top, height, stride, coverage);
+            ScanRows(edges, active, row, left, top, height, stride, coverage, symmetricSmoothing);
         }
         finally { if (rented != null) ArrayPool<Crossing>.Shared.Return(rented); }
-        return CreateGlyph(width, height, stride, (int)left, (int)top, advance, coverage);
+        return CreateGlyph(width, height, stride, left, top, advance, coverage);
     }
 
     private static void ScanRows(List<GlyphOutline.Edge> edges, Span<Crossing> active, Span<double> row,
-        double left, double top, int height, int stride, byte[] coverage)
+        double left, double top, int height, int stride, byte[] coverage, bool symmetricSmoothing)
     {
         var next = 0;
         var count = 0;
@@ -78,6 +90,18 @@ internal static class GlyphScanConverter
                 count = live;
                 if (next < edges.Count) end = Math.Min(end, edges[next].Top.Y);
                 var band = active[..count];
+                if (!symmetricSmoothing)
+                {
+                    // Natural (asymmetric) smoothing samples one scanline in Y and preserves horizontal coverage.
+                    var center = rowEnd - 0.5;
+                    if (start <= center && center < end)
+                    {
+                        SortCrossings(band, center, center, left);
+                        FillBand(band, row, 1);
+                    }
+                    start = end;
+                    continue;
+                }
                 SortCrossings(band, start, end, left);
                 // SkScan_AAAPath.cpp:34–88. Integrate nonzero winding spans. Straight edges
                 // ordered the same way at both ends of a vertex-free band cannot cross inside it.

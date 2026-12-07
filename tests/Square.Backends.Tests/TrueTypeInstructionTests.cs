@@ -9,6 +9,9 @@ public sealed class TrueTypeInstructionTests
     [Theory]
     [InlineData(2.5f, 3f)]
     [InlineData(-2.5f, -3f)]
+    [InlineData(2.496f, 3f)] // Already 2.5 in the instruction's 26.6 precision.
+    [InlineData(-2.496f, -3f)]
+    [InlineData(2.49f, 2f)]
     public void RoundToGridRoundsHalfPixelsAwayFromZero(float y, float expected)
     {
         var points = Fit([y], [0x00, 0xb0, 0, 0x2f]); // SVTCA[y], MDAP[round] point 0
@@ -84,9 +87,39 @@ public sealed class TrueTypeInstructionTests
         Assert.Equal(1f / 64, points[1].Point.Y);
     }
 
-    private static ControlPoint[] Fit(float[] heights, byte[] instructions)
+    [Theory]
+    [InlineData(1, false, 40)]
+    [InlineData(32, false, 0)]
+    [InlineData(64, false, 1 << 13)]
+    [InlineData(1024, false, 1 << 17)]
+    [InlineData(2048, false, 0)]
+    [InlineData(2048, true, 1 << 18)]
+    [InlineData(4096, false, 1 << 19)]
+    public void GetInfoReportsTheSelectedHintingAndMaskMode(int selector, bool symmetricSmoothing, int expected)
     {
-        var interpreter = new TrueTypeInterpreter(16, 0, 0, 0, 0);
+        // SCFS writes the exact GETINFO result (in 26.6 units) into point zero.
+        byte[] query = [0x00, 0xb0, 0, 0xb8, (byte)(selector >> 8), (byte)selector, 0x88, 0x48];
+        Assert.Equal(expected / 64f, Fit([0], query, symmetricSmoothing)[0].Point.Y);
+    }
+
+    [Fact]
+    public void FontCanOptOutOfBackwardCompatiblePointMovementForOneGlyph()
+    {
+        var vm = new TrueTypeInterpreter(16, 0, 0, 0, 0);
+        vm.SetControlValueTable([], 1, 12, []);
+        byte[] setX = [0x01, 0x30, 0x31, 0xb1, 0, 64, 0x48];
+        byte[] optOut = [0xb1, 4, 3, 0x8e, .. setX];
+        var native = new ControlPoint[5];
+        Assert.True(vm.HintGlyph(native, [0], optOut, false, out _));
+        Assert.Equal(1f, native[0].Point.X);
+        var compatible = new ControlPoint[5];
+        Assert.True(vm.HintGlyph(compatible, [0], setX, false, out _));
+        Assert.Equal(0f, compatible[0].Point.X);
+    }
+
+    private static ControlPoint[] Fit(float[] heights, byte[] instructions, bool symmetricSmoothing = false)
+    {
+        var interpreter = new TrueTypeInterpreter(16, 0, 0, 0, 0, symmetricSmoothing);
         interpreter.InitializeFunctionDefs([]);
         interpreter.SetControlValueTable([], 1, 12, []);
         var points = new ControlPoint[heights.Length + 4];

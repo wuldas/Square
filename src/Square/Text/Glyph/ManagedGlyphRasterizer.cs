@@ -69,7 +69,7 @@ internal sealed class ManagedGlyphRasterizer
         var advance = face.GetAdvance(index, size);
         var fitted = new GlyphOutline(1, subpixelX, scratchEdges);
         if (face.TryDrawGridFittedGlyph(index, size, fitted) &&
-            GlyphScanConverter.Rasterize(fitted.Edges, advance) is { } mask &&
+            GlyphScanConverter.Rasterize(fitted.Edges, advance, fitted.SymmetricSmoothing) is { } mask &&
             mask.Coverage.AsSpan().ContainsAnyExcept((byte)0))
             return mask;
         fitted.Edges.Clear();

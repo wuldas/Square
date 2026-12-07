@@ -78,14 +78,14 @@ internal sealed class TrueTypeGridFitter
 
     internal bool TryDraw(ushort glyph, float size, int unitsPerEm, GlyphOutline outline)
     {
-        if (glyph >= _glyphCount || !GridFitEnabled(size)) return false;
+        if (glyph >= _glyphCount || !GridFitEnabled(size, out var symmetricSmoothing)) return false;
         // OpenType head.flags bit 3 requires integer ppem for both the outline and the hint program's CVT.
         if (_forceIntegerPpem) size = RoundPixel(size);
         if (size <= 0) return false;
         var scale = size / unitsPerEm;
         try
         {
-            var interpreter = GetInterpreter(scale, size);
+            var interpreter = GetInterpreter(scale, size, symmetricSmoothing);
             if (interpreter == null || !interpreter.GridFittingEnabled) return false;
             var glyphsLeft = 128;
             if (ReadGlyph(glyph, scale, interpreter, 0, ref glyphsLeft) is not { Fitted: true } fitted ||
@@ -100,6 +100,7 @@ internal sealed class TrueTypeGridFitter
                 if (!(MathF.Abs(point.X - fittedOrigin) <= 32768 && MathF.Abs(point.Y) <= 32768)) return false;
             }
             WriteContours(points, contours, fittedOrigin, outline);
+            outline.SymmetricSmoothing = symmetricSmoothing;
             return true;
         }
         catch (Exception ex) when (ex is InvalidDataException or IndexOutOfRangeException or ArgumentOutOfRangeException or OverflowException
@@ -393,7 +394,7 @@ internal sealed class TrueTypeGridFitter
         }
     }
 
-    private TrueTypeInterpreter? GetInterpreter(float scale, float size)
+    private TrueTypeInterpreter? GetInterpreter(float scale, float size, bool symmetricSmoothing)
     {
         lock (_prepared)
         {
@@ -404,7 +405,7 @@ internal sealed class TrueTypeGridFitter
                 _prepared.Add(size, null);
                 var limits = _limits.Span;
                 interpreter = new TrueTypeInterpreter(ReadUInt16(limits, 24), ReadUInt16(limits, 18),
-                    ReadUInt16(limits, 20), ReadUInt16(limits, 22), ReadUInt16(limits, 16));
+                    ReadUInt16(limits, 20), ReadUInt16(limits, 22), ReadUInt16(limits, 16), symmetricSmoothing);
                 interpreter.InitializeFunctionDefs(_fontProgram);
                 interpreter.SetControlValueTable(_controlValues, scale, size, _sizeProgram);
                 _prepared[size] = interpreter;
@@ -413,19 +414,24 @@ internal sealed class TrueTypeGridFitter
         }
     }
 
-    private bool GridFitEnabled(float size)
+    private bool GridFitEnabled(float size, out bool symmetricSmoothing)
     {
+        var ppem = RoundPixel(size);
+        // Without a v1 gasp preference, Natural uses symmetric smoothing above 20 ppem.
+        symmetricSmoothing = ppem > 20;
         var gasp = _gasp.Span;
         if (gasp.Length >= 4 && ReadUInt16(gasp, 0) <= 1)
         {
             var ranges = ReadUInt16(gasp, 2);
             if (ranges <= (gasp.Length - 4) / 4)
             {
-                var ppem = MathF.Floor(size + 0.5f);
                 for (var i = 0; i < ranges; i++)
                 {
                     var range = 4 + i * 4;
-                    if (ppem <= ReadUInt16(gasp, range)) return (ReadUInt16(gasp, range + 2) & 0x0005) != 0;
+                    if (ppem > ReadUInt16(gasp, range)) continue;
+                    var behavior = ReadUInt16(gasp, range + 2);
+                    if (ReadUInt16(gasp, 0) == 1) symmetricSmoothing = (behavior & 0x0008) != 0;
+                    return (behavior & 0x0005) != 0;
                 }
             }
         }

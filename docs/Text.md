@@ -115,6 +115,8 @@ public sealed class TextLayout
 
 共享字形路径通过 HarfBuzz 读取 TrueType 和 CFF 轮廓，再由 C# 按 Skia 的解析抗锯齿思路积分扫描带，生成 8 位灰度掩码。对同一字体文件、字形编号、设备像素字号和位置，各平台计算同一份覆盖率。绘制时按前景亮度，从八档 sRGB gamma 和对比度表中选择一档修正边缘覆盖率。共享路径按设备像素字号和 `gasp` 表对静态 TrueType 字形执行网格拟合，包括复合字形的组件与父字形指令，并沿用 HarfBuzz 的字形步进。可变 TrueType、CFF 和无法执行指令的字形使用原始轮廓。 [Skia 解析抗锯齿源码](https://github.com/mono/skia/blob/0aa2d542e833ffd1d4d1b68a5152375e7f65ce11/src/core/SkScan_AAAPath.cpp#L34-L88) · [Skia 字形 gamma 源码](https://github.com/mono/skia/blob/0aa2d542e833ffd1d4d1b68a5152375e7f65ce11/src/core/SkMaskGamma.cpp#L74-L131)
 
+TrueType 字体程序通过 `GETINFO` 获得亚像素定位、灰度输出和当前字号的平滑模式。拟合后的字形在非对称模式下按像素行中心采样并保留水平方向的覆盖率，在对称模式下按像素面积积分。文字布局使用拟合轮廓的像素边界计算可见字迹的位置，光标和换行继续使用整形后的步进。
+
 ### 5.3 完整排版（M7）
 
 - BiDi 算法

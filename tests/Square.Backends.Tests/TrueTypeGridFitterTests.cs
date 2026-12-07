@@ -49,6 +49,20 @@ public sealed class TrueTypeGridFitterTests
         Assert.False(expected.Edges.SequenceEqual(unsnapped.Edges));
     }
 
+    [Theory]
+    [InlineData(5, false, -3)]
+    [InlineData(13, true, -4)]
+    public void GaspSelectsTheSameSmoothingModeForHintBytecodeAndTheFittedOutline(short flags, bool symmetric, int top)
+    {
+        // Query GETINFO selector 11, then SCFS sets point 0 at y=2 for symmetric smoothing or y=1 for natural.
+        byte[] byMode = [0x00, 0xb0, 0, 0xb8, 8, 0, 0x88, 0x58, 0xb0, 128, 0x1b, 0xb0, 64, 0x59, 0x48, 0x30];
+        var fitter = CreateFitter(byMode, gridFit: true, gaspFlags: flags);
+        var outline = new GlyphOutline(1, 0);
+        Assert.True(fitter.TryDraw(0, 10, 1000, outline));
+        Assert.Equal(symmetric, outline.SymmetricSmoothing);
+        Assert.Equal(top, GlyphScanConverter.GetPixelBounds(outline.Edges)!.Value.Y);
+    }
+
     [Fact]
     public void OpposingStrokeEdgesMovedOntoTheSameRowUseTheOriginalOutline()
     {
@@ -121,7 +135,7 @@ public sealed class TrueTypeGridFitterTests
     }
 
     private static TrueTypeGridFitter CreateFitter(byte[] instructions, bool gridFit, byte[]? composite = null, byte[]? prep = null,
-        short headFlags = 0)
+        short headFlags = 0, short? gaspFlags = null)
     {
         var glyphCount = composite == null ? (short)1 : (short)2;
         var head = new byte[54];
@@ -141,7 +155,7 @@ public sealed class TrueTypeGridFitterTests
         Write(gasp, 0, 1);
         Write(gasp, 2, 1);
         Write(gasp, 4, -1);
-        Write(gasp, 6, gridFit ? (short)5 : (short)0);
+        Write(gasp, 6, gaspFlags ?? (gridFit ? (short)5 : (short)0));
         var metrics = new byte[4 + (glyphCount - 1) * 2];
         Write(metrics, 0, 300);
 

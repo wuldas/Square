@@ -8,6 +8,7 @@ internal sealed class GlyphOutline(float scale, float subpixelX, List<GlyphOutli
     private Vector2 _first;
     private Vector2 _current;
     internal List<Edge> Edges { get; } = edges ?? [];
+    internal bool SymmetricSmoothing { get; set; } = true;
 
     internal void MoveTo(float x, float y) => _first = _current = Map(x, y);
     internal void LineTo(float x, float y) => Append(Map(x, y));
