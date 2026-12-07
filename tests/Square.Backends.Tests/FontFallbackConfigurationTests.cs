@@ -94,6 +94,31 @@ public sealed class FontFallbackConfigurationTests
     }
 
     [Fact]
+    public void Win32ShapedHanUsesTheSameInstalledFaceAsSingleGlyphRendering()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var family = WindowsFontFiles.ScriptFallbacks(new System.Text.Rune('高'))[0];
+        var installed = WindowsFontFiles.Resolve(family, FontWeight.Normal, FontStyle.Normal);
+        if (installed?.AcquireFontInfo() is not { } face) return;
+
+        var font = new Font("Arial", 20);
+        var layout = new TextLayout("高口", font);
+        Assert.True(OpenTypeTextLayoutProvider.Shared.TryCreateLayout(layout, out var snapshot));
+        var paragraph = Assert.IsType<ShapedParagraph<FontEntry>>(snapshot);
+        Assert.Equal(2, paragraph.Glyphs.Count);
+        var rasterizer = new SystemGlyphRasterizer();
+        for (var i = 0; i < layout.Text.Length; i++)
+        {
+            var glyph = paragraph.Glyphs[i];
+            Assert.Equal(family, glyph.Face.Family);
+            Assert.Same(FontCollection.Shared.ResolveGlyph(font, new System.Text.Rune(layout.Text[i]), true), glyph.Face);
+            Assert.Equal(face.GetGlyph(layout.Text[i]), glyph.Index);
+            var mask = OpenTypeTextLayoutProvider.Shared.Rasterize(glyph.Face, glyph.Index, font.Size);
+            Assert.Equal(rasterizer.Rasterize(font, layout.Text[i])!.Coverage, mask!.Coverage);
+        }
+    }
+
+    [Fact]
     public void Win32LocalFallbackPrecedesProcessFallbackAndPreservesPrimaryGlyphs()
     {
         if (!OperatingSystem.IsWindows()) return;

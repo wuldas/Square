@@ -11,6 +11,13 @@ public interface IImageFrameSource : IDisposable
     TimeSpan GetFrameDuration(int index);
 }
 
+// A decoder can lend its immutable single frame for the lifetime of the source.
+// Other loaders retain their existing snapshot semantics.
+internal interface IStillBitmapSource
+{
+    Bitmap? StillBitmap { get; }
+}
+
 /// <summary>Loads image frame sources without coupling Square core to a codec package.</summary>
 public interface IImageSourceLoader
 {

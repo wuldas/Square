@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Runtime.CompilerServices;
 using System.Text;
 using Square.Graphics;
 using Square.Graphics.Codecs;
@@ -10,6 +11,72 @@ namespace Square.Backends.Tests;
 
 public sealed class BitmapGlyphTests
 {
+    [Fact]
+    public void ShaperSharesTheFontBytesAndReleasesThemWithItsLastNativeReference()
+    {
+        var (shaper, bytes) = CreateShaper();
+        using (shaper)
+        {
+            Collect();
+            Assert.True(bytes.IsAlive);
+            Assert.True(shaper.TryGetNominalGlyph(0x1f600, out var glyph));
+            Assert.Equal(2u, glyph);
+        }
+        Collect();
+        Assert.False(bytes.IsAlive);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static (HarfBuzzSharp.Font, WeakReference) CreateShaper()
+        {
+            var data = MakeFont();
+            var face = Assert.IsType<OpenTypeFace>(OpenTypeFace.Load(data, 0));
+            return (face.CreateFont(16), new WeakReference(data));
+        }
+
+    }
+
+    [Fact]
+    public void MappedFontSurvivesFileReplacementAndIsReleasedWithTheLastShaper()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var directory = Directory.CreateTempSubdirectory("square-mapped-font-");
+        var path = Path.Combine(directory.FullName, "face.ttf");
+        var original = Path.Combine(directory.FullName, "original.ttf");
+        try
+        {
+            using (var shaper = ReplaceFileAndKeepShaper(path, original))
+            {
+                Collect();
+                Assert.True(shaper.TryGetNominalGlyph(0x1f600, out var glyph));
+                Assert.Equal(2u, glyph);
+                Assert.Throws<IOException>(() => File.OpenWrite(original).Dispose());
+            }
+            Collect();
+            using var exclusive = File.Open(original, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        }
+        finally { directory.Delete(recursive: true); }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static HarfBuzzSharp.Font ReplaceFileAndKeepShaper(string path, string original)
+        {
+            var bytes = MakeFont();
+            File.WriteAllBytes(path, bytes);
+            var entry = new FontEntry("File-backed font", path);
+            var face = Assert.IsType<OpenTypeFace>(entry.AcquireFontInfo());
+            File.Move(path, original);
+            File.WriteAllBytes(path, [1, 2, 3]);
+            Assert.Equal(bytes, entry.GetData());
+            return face.CreateFont(16);
+        }
+    }
+
+    private static void Collect()
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+    }
+
     [Fact]
     public void ForegroundChangesReuseTheRawMaskAndKeepItsCoverageIntact()
     {

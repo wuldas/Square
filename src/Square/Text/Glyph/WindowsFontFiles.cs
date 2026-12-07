@@ -11,7 +11,7 @@ namespace Square.Text.Glyph;
 internal static class WindowsFontFiles
 {
     private const string FontsKey = @"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts";
-    private static readonly Lazy<Dictionary<string, (string Path, int Index)>> Files = new(ReadFonts);
+    private static readonly Lazy<Dictionary<string, InstalledFace>> Files = new(ReadFonts);
     private static readonly FontWeight[] Weights = Enum.GetValues<FontWeight>();
     private static readonly string[] SimplifiedChinese = ["Microsoft YaHei UI", "Microsoft JhengHei UI", "SimSun", "PMingLiU"];
     private static readonly string[] TraditionalChinese = ["Microsoft JhengHei UI", "Microsoft YaHei UI", "PMingLiU", "SimSun"];
@@ -53,8 +53,8 @@ internal static class WindowsFontFiles
             foreach (var candidate in Weights.OrderBy(w => WeightRank((int)w, (int)weight)))
             {
                 var name = candidate == FontWeight.Normal ? family : family + " " + candidate;
-                if (Files.Value.TryGetValue(name + suffix, out var file))
-                    return new FontEntry(family, file.Path, weight: candidate, style: candidateStyle, collectionIndex: file.Index);
+                if (Files.Value.TryGetValue(name + suffix, out var face))
+                    return face.GetEntry(family, candidate, candidateStyle);
             }
             return null;
         }
@@ -69,9 +69,29 @@ internal static class WindowsFontFiles
         return candidate < requested ? 1000 - candidate : 1000 + candidate;
     }
 
-    private static Dictionary<string, (string Path, int Index)> ReadFonts()
+    // Share lazy font data between the fallback list and the shaping cache without rooting every font ever used.
+    private sealed class InstalledFace(string path, int index)
     {
-        var files = new Dictionary<string, (string, int)>(StringComparer.OrdinalIgnoreCase);
+        private WeakReference<FontEntry>? _entry;
+
+        internal FontEntry GetEntry(string family, FontWeight weight, FontStyle style)
+        {
+            lock (this)
+            {
+                if (_entry != null && _entry.TryGetTarget(out var entry) &&
+                    entry.Weight == weight && entry.Style == style &&
+                    entry.Family.Equals(family, StringComparison.OrdinalIgnoreCase))
+                    return entry;
+                entry = new FontEntry(family, path, weight: weight, style: style, collectionIndex: index);
+                _entry = new WeakReference<FontEntry>(entry);
+                return entry;
+            }
+        }
+    }
+
+    private static Dictionary<string, InstalledFace> ReadFonts()
+    {
+        var files = new Dictionary<string, InstalledFace>(StringComparer.OrdinalIgnoreCase);
         var root = Environment.GetFolderPath(Environment.SpecialFolder.Fonts);
         AddFonts(Registry.LocalMachine, root);
         AddFonts(Registry.CurrentUser, Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -93,7 +113,7 @@ internal static class WindowsFontFiles
                 var faces = (type < 0 ? name : name[..type]).Split(" & ", StringSplitOptions.TrimEntries);
                 var path = Path.Combine(directory, file);
                 for (var i = 0; i < faces.Length; i++)
-                    files[faces[i]] = (path, i);
+                    files[faces[i]] = new InstalledFace(path, i);
             }
         }
     }
