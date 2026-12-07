@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Numerics;
 using Square.ThirdParty.TrueType;
@@ -290,7 +291,100 @@ internal sealed class TrueTypeGridFitter
         ReadOnlyMemory<byte> instructions, bool isComposite)
     {
         if (instructions.IsEmpty) return false;
-        lock (interpreter) return interpreter.HintGlyph(points, contours, instructions, isComposite);
+        ControlPoint[] original;
+        lock (interpreter)
+            if (!interpreter.HintGlyph(points, contours, instructions, isComposite, out original)) return false;
+
+        if (!CollapsedOutlineEdges(original, points, contours)) return true;
+        // A zero-width stroke has no area for the grayscale rasterizer. Restore the component as well,
+        // since a composite glyph may still use these points for attachment or its own hint program.
+        original.CopyTo(points, 0);
+        return false;
+    }
+
+    private static bool CollapsedOutlineEdges(ControlPoint[] original, ControlPoint[] fitted, ushort[] contours)
+    {
+        var capacity = fitted.Length - PhantomCount;
+        FlatEdge[]? rented = null;
+        Span<FlatEdge> edges = capacity <= 96 ? stackalloc FlatEdge[capacity] :
+            (rented = ArrayPool<FlatEdge>.Shared.Rent(capacity));
+        try
+        {
+            var count = 0;
+            var start = 0;
+            foreach (int end in contours)
+            {
+                for (var i = start; i <= end; i++)
+                {
+                    var previous = i == start ? end : i - 1;
+                    if (!original[previous].OnCurve || !original[i].OnCurve || !fitted[previous].OnCurve || !fitted[i].OnCurve) continue;
+                    var a = original[previous].Point;
+                    var b = original[i].Point;
+                    var p = fitted[previous].Point;
+                    var q = fitted[i].Point;
+                    if (a.Y == b.Y && a.X != b.X && p.Y == q.Y && p.X != q.X)
+                        edges[count++] = new FlatEdge(false, p.Y, a.Y, p.X, q.X);
+                    else if (a.X == b.X && a.Y != b.Y && p.X == q.X && p.Y != q.Y)
+                        edges[count++] = new FlatEdge(true, p.X, a.X, p.Y, q.Y);
+                }
+                start = end + 1;
+            }
+            if (count < 2) return false;
+            var flat = edges[..count];
+            flat.Sort(static (a, b) =>
+            {
+                var axis = a.Vertical.CompareTo(b.Vertical);
+                if (axis != 0) return axis;
+                var level = a.Level.CompareTo(b.Level);
+                return level != 0 ? level : a.Start.CompareTo(b.Start);
+            });
+            EdgeReach forward = default, backward = default;
+            for (var i = 0; i < flat.Length; i++)
+            {
+                var edge = flat[i];
+                if (i > 0 && (edge.Vertical != flat[i - 1].Vertical || edge.Level != flat[i - 1].Level))
+                    forward = backward = default;
+                if (edge.From < edge.To)
+                {
+                    if (backward.Overlaps(edge)) return true;
+                    forward.Add(edge);
+                }
+                else
+                {
+                    if (forward.Overlaps(edge)) return true;
+                    backward.Add(edge);
+                }
+            }
+            return false;
+        }
+        finally { if (rented != null) ArrayPool<FlatEdge>.Shared.Return(rented); }
+    }
+
+    private readonly record struct FlatEdge(bool Vertical, float Level, float OriginalLevel, float From, float To)
+    {
+        public float Start => Math.Min(From, To);
+        public float End => Math.Max(From, To);
+    }
+
+    // Sweep each fitted coordinate in interval order. Two furthest ends from distinct original
+    // coordinates suffice to detect overlap even in outlines with thousands of collinear edges.
+    private struct EdgeReach
+    {
+        private FlatEdge? _furthest, _other;
+
+        public readonly bool Overlaps(FlatEdge edge) =>
+            (_furthest?.OriginalLevel == edge.OriginalLevel ? _other : _furthest) is { } prior && prior.End > edge.Start;
+
+        public void Add(FlatEdge edge)
+        {
+            if (_furthest == null || edge.End > _furthest.Value.End)
+            {
+                if (_furthest?.OriginalLevel != edge.OriginalLevel) _other = _furthest;
+                _furthest = edge;
+            }
+            else if (_furthest.Value.OriginalLevel != edge.OriginalLevel && (_other == null || edge.End > _other.Value.End))
+                _other = edge;
+        }
     }
 
     private TrueTypeInterpreter? GetInterpreter(float scale, float size)

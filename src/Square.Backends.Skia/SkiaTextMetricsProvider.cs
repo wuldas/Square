@@ -23,6 +23,7 @@ internal sealed class SkiaTextMetricsProvider : ITextLayoutProvider, IShapingFon
     private int _cachedCharacters;
     private int _fontGeneration = -1;
     private IReadOnlyList<string>? _defaultFallbacks;
+    private string[]? _fallbackLanguages;
     private const int MaxCachedCharacters = 65536;
 
     public bool TryCreateLayout(TextLayout layout, out ITextLayoutSnapshot? snapshot)
@@ -96,7 +97,8 @@ internal sealed class SkiaTextMetricsProvider : ITextLayoutProvider, IShapingFon
     {
         var generation = _fonts.CustomGeneration;
         var fallbacks = FontManager.Instance.DefaultFallbackFamilies;
-        if (generation == _fontGeneration && ReferenceEquals(fallbacks, _defaultFallbacks)) return;
+        var locale = FontCollection.FallbackLocale;
+        if (generation == _fontGeneration && ReferenceEquals(fallbacks, _defaultFallbacks) && locale == _fallbackLanguages?[0]) return;
         foreach (var entry in _largeLayouts) entry.Value.Paragraph?.Blob?.Dispose();
         _largeLayouts.Clear();
         foreach (var layout in _layouts.Values) layout?.Blob?.Dispose();
@@ -112,6 +114,7 @@ internal sealed class SkiaTextMetricsProvider : ITextLayoutProvider, IShapingFon
         _fontMetrics.Clear();
         _fontGeneration = generation;
         _defaultFallbacks = fallbacks;
+        _fallbackLanguages = locale == null ? null : [locale];
     }
 
     public bool TryGetFontMetrics(Font font, out FontMetrics metrics)
@@ -227,7 +230,7 @@ internal sealed class SkiaTextMetricsProvider : ITextLayoutProvider, IShapingFon
         else
         {
             using var style = CreateStyle(font);
-            typeface = codePoint is int value ? SKFontManager.Default.MatchCharacter(family, style, null, value)
+            typeface = codePoint is int value ? SKFontManager.Default.MatchCharacter(family, style, _fallbackLanguages, value)
                 : SKTypeface.FromFamilyName(family, style);
         }
         return _typefaces[key] = typeface ?? SKTypeface.Default;

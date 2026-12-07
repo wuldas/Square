@@ -1032,7 +1032,7 @@ public sealed class GodotRenderContext : IRenderContext, IDpiResizableRenderCont
 
         var key = new GlyphKey(font.Family, font.Size, font.Weight, font.Style, rune,
             font.UseLiteralFamily, string.Join('\0', font.FallbackFamilies), FontManager.Instance.DefaultFallbackFamilies,
-            face, glyphIndex);
+            face == null ? FontCollection.FallbackLocale : null, face, glyphIndex);
         if (_glyphs.TryGetValue(key, out var existing)) return existing;
 
         var physicalSize = (face == null ? font.Size : Math.Max(1, font.Size)) * _dpiScale;
@@ -1526,7 +1526,7 @@ public sealed class GodotRenderContext : IRenderContext, IDpiResizableRenderCont
     private readonly record struct ImageCache(GRid Texture, int Width, int Height, long Version);
     private sealed record GradientCache(GRid Texture);
     private readonly record struct GlyphKey(string Family, float Size, FontWeight Weight, FontStyle Style, Rune Rune,
-        bool UseLiteralFamily, string Fallbacks, IReadOnlyList<string> DefaultFallbacks, FontEntry? Face, ushort Index);
+        bool UseLiteralFamily, string Fallbacks, IReadOnlyList<string> DefaultFallbacks, string? FallbackLocale, FontEntry? Face, ushort Index);
 
     private struct GlyphRecord
     {

@@ -132,8 +132,10 @@ namespace Square.ThirdParty.TrueType
             ControlPoint[] controlPoints,
             IReadOnlyList<ushort> endPoints,
             ReadOnlyMemory<byte> instructions,
-            bool isComposite)
+            bool isComposite,
+            out ControlPoint[] original)
         {
+            original = controlPoints;
             if (instructions.Length == 0 || this.inhibitGridFitting)
             {
                 return false;
@@ -147,6 +149,7 @@ namespace Square.ThirdParty.TrueType
             // save contours and points
             this.contours = endPoints;
             this.zp0 = this.zp1 = this.zp2 = this.points = new Zone(controlPoints, isTwilight: false);
+            original = this.points.Original;
 
             // reset all of our shared state
             this.state = this.cvtState;

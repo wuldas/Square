@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using Square.Graphics;
 using Square.Text;
 using Square.Text.Glyph;
@@ -26,6 +27,70 @@ public sealed class FontFallbackConfigurationTests
         Assert.Equal("Consolas", manager.FromCss("Courier New, sans-serif", null).Family);
         Assert.Equal("Courier New", manager.FromCss("'Courier New', sans-serif", null).Family);
         Assert.Equal("Georgia", manager.FromCss("'serif', Georgia, sans-serif", null).Family);
+    }
+
+    [Theory]
+    [InlineData(FontWeight.Normal)]
+    [InlineData(FontWeight.SemiBold)]
+    public void Win32HanFallbackShapesTranslationWithTheRegisteredChineseFace(FontWeight weight)
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var chinese = WindowsFontFiles.Resolve("Microsoft YaHei UI", weight, FontStyle.Normal);
+        if (chinese?.AcquireFontInfo() is not { } expected) return;
+
+        var previous = CultureInfo.CurrentUICulture;
+        try
+        {
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("zh-CN");
+            const string text = "翻译留";
+            var layout = new TextLayout(text, new Font("Segoe UI", 14, weight));
+            Assert.True(OpenTypeTextLayoutProvider.Shared.TryCreateLayout(layout, out var snapshot));
+            var paragraph = Assert.IsType<ShapedParagraph<FontEntry>>(snapshot);
+            Assert.Equal(text.Length, paragraph.Glyphs.Count);
+            for (var i = 0; i < text.Length; i++)
+            {
+                var glyph = paragraph.Glyphs[i];
+                Assert.Equal(chinese.Family, glyph.Face.Family);
+                Assert.Equal(chinese.Weight, glyph.Face.Weight);
+                Assert.Equal(chinese.GetFaceIndex(chinese.GetData()!), glyph.Face.GetFaceIndex(glyph.Face.GetData()!));
+                Assert.Equal(expected.GetGlyph(text[i]), glyph.Index);
+            }
+        }
+        finally { CultureInfo.CurrentUICulture = previous; }
+    }
+
+    [Fact]
+    public void Win32HanFallbackFollowsUiLanguageAndChecksCoverage()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var previous = CultureInfo.CurrentUICulture;
+        var layout = new TextLayout("留", new Font("Segoe UI", 14));
+        try
+        {
+            foreach (var (locale, family) in new[] { ("zh-CN", "Microsoft YaHei UI"), ("zh-HK", "Microsoft JhengHei UI"),
+                ("ja-JP", "Yu Gothic UI"), ("ko-KR", "Malgun Gothic") })
+            {
+                CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo(locale);
+                if (WindowsFontFiles.Resolve(family, FontWeight.Normal, FontStyle.Normal)?.AcquireFontInfo()?.GetGlyph('留') is > 0)
+                    Assert.Equal(family, ShapedFamily(layout));
+            }
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("zh-CN");
+            var simplified = WindowsFontFiles.Resolve("Microsoft YaHei UI", FontWeight.Normal, FontStyle.Normal)?.AcquireFontInfo();
+            var traditional = WindowsFontFiles.Resolve("Microsoft JhengHei UI", FontWeight.Normal, FontStyle.Normal)?.AcquireFontInfo();
+            if (simplified?.GetGlyph(0xf951) == 0 && traditional?.GetGlyph(0xf951) is > 0)
+                Assert.Equal("Microsoft JhengHei UI", ShapedFamily(new TextLayout("\uf951", layout.Font)));
+            if (WindowsFontFiles.Resolve("SimSun-ExtB", FontWeight.Normal, FontStyle.Normal)?.AcquireFontInfo()?.GetGlyph(0x2000b) is > 0)
+                Assert.Equal("SimSun-ExtB", ShapedFamily(new TextLayout("\U0002000b", layout.Font)));
+            if (WindowsFontFiles.Resolve("Malgun Gothic", FontWeight.Normal, FontStyle.Normal)?.AcquireFontInfo()?.GetGlyph('留') is > 0)
+                Assert.Equal("Malgun Gothic", ShapedFamily(new TextLayout("留", new Font("Segoe UI", 14) { FallbackFamilies = ["Malgun Gothic"] })));
+        }
+        finally { CultureInfo.CurrentUICulture = previous; }
+
+        static string ShapedFamily(TextLayout text)
+        {
+            Assert.True(OpenTypeTextLayoutProvider.Shared.TryCreateLayout(text, out var snapshot));
+            return Assert.Single(Assert.IsType<ShapedParagraph<FontEntry>>(snapshot).Glyphs).Face.Family;
+        }
     }
 
     [Fact]

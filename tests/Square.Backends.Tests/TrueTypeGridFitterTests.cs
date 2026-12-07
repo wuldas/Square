@@ -31,6 +31,35 @@ public sealed class TrueTypeGridFitterTests
     }
 
     [Fact]
+    public void OpposingStrokeEdgesMovedOntoTheSameRowUseTheOriginalOutline()
+    {
+        // SCFS places both sides of an originally two-pixel horizontal stroke at y=1.
+        var fitter = CreateFitter([0x00, 0xb1, 0, 64, 0x48, 0xb1, 1, 64, 0x48,
+            0xb1, 2, 64, 0x48, 0xb1, 3, 64, 0x48], gridFit: true);
+        var outline = new GlyphOutline(1, 0);
+        Assert.False(fitter.TryDraw(0, 10, 1000, outline));
+        Assert.Empty(outline.Edges);
+    }
+
+    [Fact]
+    public void CollapsingOneStrokeInACompositeKeepsBothStrokesVisible()
+    {
+        // Two copies of the same rectangle, four pixels apart. The parent flattens only the first one.
+        byte[] collapse = [0x00, 0xb1, 0, 64, 0x48, 0xb1, 1, 64, 0x48,
+            0xb1, 2, 64, 0x48, 0xb1, 3, 64, 0x48];
+        byte[] composite = [0xff, 0xff, 0, 0, 0, 126, 0, 200, 2, 214,
+            0, 0x22, 0, 0, 0, 0, 0x01, 0x03, 0, 0, 0, 0, 1, 144, 0, (byte)collapse.Length, .. collapse];
+        var fitter = CreateFitter([0x00, 0xb0, 0, 0x2f, 0x30], gridFit: true, composite);
+        var outline = new GlyphOutline(1, 0);
+
+        Assert.True(fitter.TryDraw(1, 10, 1000, outline));
+        var mask = Assert.IsType<RasterizedGlyph>(GlyphScanConverter.Rasterize(outline.Edges, 3));
+        Assert.Equal((2, 6, -7), (mask.Width, mask.Height, mask.OffsetY));
+        Assert.Equal(new byte[] { 255, 255, 0, 0, 255, 255 },
+            Enumerable.Range(0, mask.Height).Select(y => mask.Coverage[y * mask.Stride]));
+    }
+
+    [Fact]
     public void CompositeFitsComponentsBeforePointAttachmentAndParentInstructions()
     {
         // The second component scales by 0.5 and attaches its first point to point 2 of the first component.

@@ -1051,7 +1051,7 @@ internal sealed unsafe class Direct2DRenderContext :
             font.Style,
             character,
             font.UseLiteralFamily, string.Join('\0', font.FallbackFamilies), Square.Text.FontManager.Instance.DefaultFallbackFamilies,
-            FontCollection.Shared.CustomGeneration, face, glyphIndex, gammaBucket, subpixelX);
+            FontCollection.Shared.CustomGeneration, face == null ? FontCollection.FallbackLocale : null, face, glyphIndex, gammaBucket, subpixelX);
         if (_glyphCache.TryGetValue(key, out var cached))
         {
             TouchGlyph(cached);
@@ -1426,6 +1426,7 @@ internal sealed unsafe class Direct2DRenderContext :
         string FallbackFamilies,
         IReadOnlyList<string> DefaultFallbackFamilies,
         int FontGeneration,
+        string? FallbackLocale,
         FontEntry? Face,
         ushort Index,
         byte? GammaBucket,

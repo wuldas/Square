@@ -146,12 +146,12 @@ internal sealed class Direct2DTextPreparationCache
 
     private readonly record struct Key(string Text, FontState Font, int MaxWidth, int MaxHeight,
         TextAlignment Alignment, int LineHeight, BidiDirection Direction, BidiTextMode UnicodeBidi,
-        WrappingState Wrapping, int FontGeneration, int PlatformGeneration)
+        WrappingState Wrapping, int FontGeneration, int PlatformGeneration, string? FallbackLocale)
     {
         public static Key Capture(TextLayout text) => new(text.Text, FontState.Capture(text.Font), Bits(text.MaxSize.Width),
             Bits(text.MaxSize.Height), text.Alignment, Bits(text.LineHeight), text.Direction, text.UnicodeBidi,
             WrappingState.Capture(text.WrappingOptions), FontCollection.Shared.CustomGeneration,
-            SystemGlyphRasterizer.PlatformMetricsGeneration);
+            SystemGlyphRasterizer.PlatformMetricsGeneration, FontCollection.FallbackLocale);
     }
 
     private sealed record Entry(Key Key, Preparation Value, long Bytes);

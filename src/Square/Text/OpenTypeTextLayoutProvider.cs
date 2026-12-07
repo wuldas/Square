@@ -20,6 +20,7 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
     private int _cachedCharacters;
     private int _fontGeneration = -1;
     private IReadOnlyList<string>? _defaultFallbacks;
+    private string? _fallbackLocale;
 
     internal static ShapedParagraph<FontEntry>? GetParagraph(TextLayout layout) =>
         layout.TryGetAuthoritativeSnapshot(out var snapshot) ? snapshot as ShapedParagraph<FontEntry> : null;
@@ -90,7 +91,8 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
     {
         var generation = _fonts.CustomGeneration;
         var fallbacks = FontManager.Instance.DefaultFallbackFamilies;
-        if (generation == _fontGeneration && ReferenceEquals(fallbacks, _defaultFallbacks)) return;
+        var locale = FontCollection.FallbackLocale;
+        if (generation == _fontGeneration && ReferenceEquals(fallbacks, _defaultFallbacks) && locale == _fallbackLocale) return;
         _layouts.Clear();
         _largeLayouts.Clear();
         _order.Clear();
@@ -100,6 +102,7 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
         _shapers.Clear();
         _fontGeneration = generation;
         _defaultFallbacks = fallbacks;
+        _fallbackLocale = locale;
     }
 
     public bool TryGetFontMetrics(Font font, out FontMetrics metrics)

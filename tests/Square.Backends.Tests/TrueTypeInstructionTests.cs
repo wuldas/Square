@@ -59,7 +59,7 @@ public sealed class TrueTypeInstructionTests
         interpreter.SetControlValueTable([], 1, 12, []);
         var points = new ControlPoint[heights.Length + 4];
         for (var i = 0; i < heights.Length; i++) points[i] = new ControlPoint(new Vector2(i, heights[i]), true);
-        Assert.True(interpreter.HintGlyph(points, [(ushort)(heights.Length - 1)], instructions, isComposite: false));
+        Assert.True(interpreter.HintGlyph(points, [(ushort)(heights.Length - 1)], instructions, isComposite: false, out _));
         return points;
     }
 }

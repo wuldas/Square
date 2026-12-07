@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using System.Text;
 using Square.Graphics;
 
@@ -68,7 +69,8 @@ internal sealed class ManagedGlyphRasterizer
         var advance = face.GetAdvance(index, size);
         var fitted = new GlyphOutline(1, subpixelX, scratchEdges);
         if (face.TryDrawGridFittedGlyph(index, size, fitted) &&
-            GlyphScanConverter.Rasterize(fitted.Edges, advance) is { } mask)
+            GlyphScanConverter.Rasterize(fitted.Edges, advance) is { } mask &&
+            mask.Coverage.AsSpan().ContainsAnyExcept((byte)0))
             return mask;
         fitted.Edges.Clear();
         var outline = new GlyphOutline(size / face.UnitsPerEm, subpixelX, fitted.Edges);
@@ -231,6 +233,7 @@ internal sealed class FontCollection
     /// <summary>是否已加载任何字体。</summary>
     public bool HasAnyFont { get; private set; }
     internal int CustomGeneration { get { lock (_gate) return _customGeneration; } }
+    internal static string? FallbackLocale => OperatingSystem.IsWindows() && CultureInfo.CurrentUICulture.Name is { Length: > 0 } locale ? locale : null;
 
     private FontCollection()
     {
@@ -321,10 +324,7 @@ internal sealed class FontCollection
             if (_customFaces.TryGetValue(normRequested, out var customFaces))
                 return MatchFace(customFaces, weight, style);
 
-            // 按 Unicode 范围选脚本回退族（不建 per-char 大字典，省内存）
-            var scriptFamily = ResolveScriptFamily(character);
-            if (scriptFamily != null
-                && _byFamily.TryGetValue(Normalize(scriptFamily), out var scriptEntry))
+            if (Rune.TryCreate(character, out var rune) && ResolveScriptFace(rune, weight, style) is { } scriptEntry)
                 return scriptEntry;
 
             if (!string.IsNullOrEmpty(requestedFamily) && _byFamily.TryGetValue(normRequested, out var entry))
@@ -340,8 +340,6 @@ internal sealed class FontCollection
 
     internal FontEntry? ResolveGlyph(Font font, Rune rune, bool allowSystemFallback)
     {
-        static bool Covers(FontEntry entry, Rune rune) => entry.AcquireFontInfo() is { } info && info.GetGlyph(rune.Value) != 0;
-
         lock (_gate)
         {
             if (_customFaces.TryGetValue(font.Family, out var customFaces))
@@ -355,11 +353,23 @@ internal sealed class FontCollection
                 return primary;
             if (!allowSystemFallback) return null;
 
-            var family = rune.IsBmp ? ResolveScriptFamily((char)rune.Value) : null;
-            if (family != null && _byFamily.TryGetValue(family, out var script) && Covers(script, rune))
-                return script;
+            if (ResolveScriptFace(rune, font.Weight, font.Style) is { } script) return script;
             return _fallbacks.FirstOrDefault(entry => entry != primary && Covers(entry, rune));
         }
+    }
+
+    private static bool Covers(FontEntry entry, Rune rune) => entry.AcquireFontInfo() is { } info && info.GetGlyph(rune.Value) != 0;
+
+    private FontEntry? ResolveScriptFace(Rune rune, FontWeight weight, FontStyle style)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (var family in WindowsFontFiles.ScriptFallbacks(rune))
+                if (ResolveFace(family, weight, style) is { } face && Covers(face, rune)) return face;
+            return null;
+        }
+        return rune.IsBmp && ResolveScriptFamily((char)rune.Value) is { } script &&
+            _byFamily.TryGetValue(script, out var entry) && Covers(entry, rune) ? entry : null;
     }
 
     internal FontEntry? ResolveFace(string family, FontWeight weight, FontStyle style)
@@ -435,6 +445,25 @@ internal sealed class FontCollection
         var roots = GetPlatformFontRoots();
         var remaining = new HashSet<string>(preferred, StringComparer.OrdinalIgnoreCase);
 
+        void AddPreferred(FontEntry face)
+        {
+            _byFamily[face.Family] = face;
+            _fallbacks.Add(face);
+            remaining.Remove(face.Family);
+            HasAnyFont = true;
+        }
+
+        if (OperatingSystem.IsWindows())
+        {
+            // Registered family names also identify the face within a TTC (e.g. Microsoft YaHei UI in msyh.ttc).
+            foreach (var family in preferred)
+            {
+                if (WindowsFontFiles.Resolve(family, FontWeight.Normal, FontStyle.Normal) is not { } face) continue;
+                _shapingFaces[(Normalize(family), FontWeight.Normal, FontStyle.Normal)] = face;
+                AddPreferred(face);
+            }
+        }
+
         foreach (var root in roots)
         {
             if (remaining.Count == 0) break;
@@ -483,11 +512,7 @@ internal sealed class FontCollection
                 }
 
                 // 延迟加载：只记路径，首次绘制该族时再读文件
-                var entry = new FontEntry(matchedPreferred, file, offset: 0);
-                _byFamily[normFamily] = entry;
-                _fallbacks.Add(entry);
-                HasAnyFont = true;
-                remaining.Remove(matchedPreferred);
+                AddPreferred(new FontEntry(matchedPreferred, file, offset: 0));
                 if (remaining.Count == 0) break;
             }
         }

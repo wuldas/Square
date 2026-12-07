@@ -120,16 +120,8 @@ public sealed partial class SystemGlyphRasterizer
             if (!OperatingSystem.IsWindows())
                 return _managedRasterizer.Rasterize(font, rune, allowSystemFallback: true);
 
-            var scriptFamily = rune.Value switch
-            {
-                >= 0x3040 and <= 0x30ff or >= 0xff66 and <= 0xff9f => "Yu Gothic UI",
-                >= 0x3400 and <= 0x4dbf or >= 0x4e00 and <= 0x9fff => "Microsoft YaHei UI",
-                >= 0xac00 and <= 0xd7af => "Malgun Gothic",
-                _ => null
-            };
-            if (scriptFamily is not null &&
-                RasterizeFallback(font, family, scriptFamily, rune, generation) is { } scriptGlyph)
-                return scriptGlyph;
+            foreach (var scriptFamily in WindowsFontFiles.ScriptFallbacks(rune))
+                if (RasterizeFallback(font, family, scriptFamily, rune, generation) is { } scriptGlyph) return scriptGlyph;
 
             foreach (var fallback in rune.IsBmp ? WindowsSymbolFallbacks : WindowsEmojiFallbacks)
                 if (RasterizeFallback(font, family, fallback, rune, generation) is { } glyph) return glyph;

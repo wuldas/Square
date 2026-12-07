@@ -1067,7 +1067,7 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
 
     private readonly record struct GlyphCacheKey(string Family, float Size, float Dpi, FontWeight Weight, FontStyle Style,
         Rune Rune, int FontGeneration, bool UseLiteralFamily, string Fallbacks,
-        IReadOnlyList<string> DefaultFallbacks, FontEntry? Face, ushort Index, float SubpixelX, byte? GammaBucket);
+        IReadOnlyList<string> DefaultFallbacks, string? FallbackLocale, FontEntry? Face, ushort Index, float SubpixelX, byte? GammaBucket);
 
     private struct CachedGlyph
     {
@@ -1089,7 +1089,7 @@ internal sealed unsafe class VulkanRenderContext : IRenderContext, IDpiResizable
         var physicalSize = (face == null ? font.Size : Math.Max(1, font.Size)) * DpiScale;
         var key = new GlyphCacheKey(font.Family, physicalSize, DpiScale, font.Weight, font.Style, rune,
             FontCollection.Shared.CustomGeneration, font.UseLiteralFamily, string.Join('\0', font.FallbackFamilies),
-            FontManager.Instance.DefaultFallbackFamilies, face, glyphIndex, subpixelX, gammaBucket);
+            FontManager.Instance.DefaultFallbackFamilies, face == null ? FontCollection.FallbackLocale : null, face, glyphIndex, subpixelX, gammaBucket);
         if (_glyphCache.TryGetValue(key, out var cached))
         {
             if (cached.AtlasW > 0) _atlasPages[cached.Page].LastGlyphSubmission = _submittedFrames + 1;
