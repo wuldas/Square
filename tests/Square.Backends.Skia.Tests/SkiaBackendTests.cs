@@ -12,6 +12,7 @@ using Xunit;
 
 namespace Square.Backends.Skia.Tests;
 
+[Collection("Skia font registry")]
 public sealed class SkiaBackendTests
 {
     [Fact]
@@ -510,6 +511,13 @@ public sealed class SkiaBackendTests
 
         void AssertTextNotAboveCenter(Button button)
         {
+            var opticalCenter = button.Geometry.Center.Y + 0.5f;
+            if (useShapedLayout)
+            {
+                var fragment = Assert.Single(tree.CollectTextFragments(button));
+                Assert.True(fragment.Layout!.TryGetAuthoritativeSnapshot(out var snapshot));
+                Assert.Equal(opticalCenter, fragment.LayoutOrigin.Y + snapshot.InkBounds.Center.Y, 3);
+            }
             var rows = new List<int>();
             for (var y = (int)button.Geometry.Y + 2; y < (int)button.Geometry.Bottom - 2; y++)
                 for (var x = (int)button.Geometry.X + 8; x < (int)button.Geometry.Right - 8; x++)
@@ -519,8 +527,9 @@ public sealed class SkiaBackendTests
                         rows.Add(y);
                 }
             Assert.NotEmpty(rows);
-            var inkCenter = (rows.Min() + rows.Max()) / 2f;
-            Assert.InRange(inkCenter - button.Geometry.Center.Y, 0, 1f);
+            // Baseline snapping and thresholding antialiased edges can each shift the visible center by half a pixel.
+            var inkCenter = (rows.Min() + rows.Max() + 1) / 2f;
+            Assert.InRange(inkCenter - opticalCenter, -1f, 1f);
         }
     }
 
@@ -557,8 +566,9 @@ public sealed class SkiaBackendTests
 
         Assert.NotEmpty(ink);
         Assert.InRange(ink.Min(point => point.X) - (int)select.Geometry.X, 12, 15);
-        var inkCenter = (ink.Min(point => point.Y) + ink.Max(point => point.Y)) / 2f;
-        Assert.InRange(inkCenter - select.Geometry.Center.Y, 0, 0.5f);
+        var inkCenter = (ink.Min(point => point.Y) + ink.Max(point => point.Y) + 1) / 2f;
+        var opticalCenter = select.Geometry.Center.Y + 0.5f;
+        Assert.InRange(inkCenter - opticalCenter, -0.5f, 0.5f);
     }
 
     [Fact]

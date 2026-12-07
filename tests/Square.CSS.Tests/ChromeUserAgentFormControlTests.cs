@@ -3,6 +3,8 @@ using Square.CSS.Engine;
 using Square.Controls;
 using Square.Graphics;
 using Square.Rendering;
+using Square.Rendering.Commands;
+using Square.Rendering.Tree;
 using Square.UI;
 using Xunit;
 
@@ -271,7 +273,6 @@ public sealed class ChromeUserAgentFormControlTests
     }
 
     [Fact]
-    [Trait("Category", "WindowsRenderingMetrics")]
     public void UserAgentPlaceholderColorMatchesChrome()
     {
         var engine = new CssEngine();
@@ -283,28 +284,15 @@ public sealed class ChromeUserAgentFormControlTests
         };
         engine.ApplyStyles(input);
 
-        using var context = new RenderBackendFactory().CreateContext(new RenderContextCreateInfo
-        {
-            CanvasSize = new Size(180, 40)
-        });
-        context.Clear(Color.White);
+        var commands = new List<DrawCommand>();
+        using var context = new CommandCollector(commands);
         var tree = new DisplayTree();
         tree.BuildFrom(input);
         tree.Render(context);
 
-        using var bitmap = ((IRenderBitmapSource)context).CaptureBitmap();
-        var foundPlaceholder = false;
-        for (var y = 12; y < 24; y++)
-        {
-            for (var x = 16; x < 70; x++)
-            {
-                var pixel = bitmap.GetPixel(x, y);
-                if (pixel[2] == 0x75 && pixel[1] == 0x75 && pixel[0] == 0x75)
-                    foundPlaceholder = true;
-            }
-        }
-
-        Assert.True(foundPlaceholder, "empty Input placeholder should use Chrome #757575");
+        var placeholder = Assert.Single(commands.OfType<DrawTextCommand>());
+        Assert.Equal(input.Placeholder, placeholder.Text.Text);
+        Assert.Equal(Color.FromRgb(0x75, 0x75, 0x75), Assert.IsType<SolidColorBrush>(placeholder.Brush).Color);
     }
 
     [Fact]

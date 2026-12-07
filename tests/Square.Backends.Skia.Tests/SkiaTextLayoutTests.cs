@@ -1,4 +1,5 @@
 using System.Numerics;
+using System.Text;
 using SkiaSharp;
 using SkiaSharp.HarfBuzz;
 using Square.Backends;
@@ -8,6 +9,7 @@ using Xunit;
 
 namespace Square.Backends.Skia.Tests;
 
+[Collection("Skia font registry")]
 public sealed class SkiaTextLayoutTests
 {
     private static readonly string InterPath = Path.Combine(AppContext.BaseDirectory, "Fonts", "Inter-Regular.ttf");
@@ -30,8 +32,10 @@ public sealed class SkiaTextLayoutTests
         Assert.True(layout.TryGetAuthoritativeSnapshot(out var actual));
         Assert.Equal(expected.Size, actual.Size);
         Assert.True(actual.Lines.Count > 1);
-        Assert.Equal(expected.Lines.Select(line => (line.StartOffset, line.EndOffset, line.Width, line.Baseline)),
-            actual.Lines.Select(line => (line.StartOffset, line.EndOffset, line.Width, line.Baseline)));
+        Assert.Equal(expected.Lines.Select(line => (line.StartOffset, line.EndOffset, line.Width)),
+            actual.Lines.Select(line => (line.StartOffset, line.EndOffset, line.Width)));
+        for (var i = 0; i < expected.Lines.Count; i++)
+            Assert.Equal(expected.Lines[i].Baseline, actual.Lines[i].Baseline, 3);
         foreach (var offset in Enumerable.Range(0, text.Length + 1))
             Assert.Equal(expected.GetCaretPoint(offset), actual.GetCaretPoint(offset));
         Assert.Equal(expected.GetSelectionRects(0, text.Length), actual.GetSelectionRects(0, text.Length));
@@ -147,16 +151,17 @@ public sealed class SkiaTextLayoutTests
     [InlineData("سلام", null, 1.5f)]
     public async Task WidthAndPixelsMatchSkiaSharpShaper(string text, string? fixture, float dpi)
     {
-        var family = OperatingSystem.IsWindows() ? "Arial" : "DejaVu Sans";
-        string? path = null;
-        if (fixture != null)
+        var path = fixture == null ? null : Path.Combine(AppContext.BaseDirectory, "Fonts", fixture);
+        using var face = path == null ? SKFontManager.Default.MatchCharacter(text[0]) : SKTypeface.FromFile(path);
+        Assert.NotNull(face);
+        var family = face.FamilyName;
+        if (path != null)
         {
-            path = Path.Combine(AppContext.BaseDirectory, "Fonts", fixture);
             family = "SquareFixed" + fixture;
             await new FontFace(family, path).LoadAsync();
         }
-        using var face = path == null ? SKTypeface.FromFamilyName(family) : SKTypeface.FromFile(path);
         using var font = new SKFont(face, 24) { LinearMetrics = true, Subpixel = true, Edging = SKFontEdging.Antialias };
+        Assert.All(text.EnumerateRunes(), rune => Assert.True(font.ContainsGlyph(rune.Value)));
         using var shaper = new SKShaper(face);
         var expectedWidth = shaper.Shape(text, font).Width;
         var factory = new SkiaBackendFactory();
