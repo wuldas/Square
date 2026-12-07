@@ -102,7 +102,7 @@ public sealed partial class LayoutEngine
     }
 
     private float LayoutContainerContents(Element container, Rect borderBounds, CssBox box,
-        CssContainingBlock containingBlock, CssLayoutPlan plan)
+        CssContainingBlock containingBlock, CssLayoutPlan plan, InlineTextLine? enclosingLine = null)
     {
         var scrollbarInsets = container.GetReservedScrollbarInsets();
         var content = new Rect(
@@ -142,7 +142,7 @@ public sealed partial class LayoutEngine
             // transitions still collapse it through CollapseMargins below.
             y += previousBottomMargin;
             previousBottomMargin = 0;
-            y = LayoutInlineGroup(container, inline, content, y, floats, containingBlock, plan);
+            y = LayoutInlineGroup(container, inline, content, y, floats, containingBlock, plan, enclosingLine);
             inline.Clear();
             hasBlock = true;
         }
@@ -265,7 +265,7 @@ public sealed partial class LayoutEngine
     }
 
     private float LayoutBlock(Element element, CssBox box, Rect proposed,
-        CssContainingBlock containingBlock, CssLayoutPlan plan)
+        CssContainingBlock containingBlock, CssLayoutPlan plan, InlineTextLine? enclosingLine = null)
     {
         var display = CssKeyword(element, "display");
         if (IsTableRoot(ParseDisplayMode(display)))
@@ -323,7 +323,7 @@ public sealed partial class LayoutEngine
 
         if (element.Children.Count > 0 && element.Children is not [Select.DropdownList] || HasFlowContent(element))
         {
-            var contentHeight = LayoutContainerContents(element, borderBounds, box, childContainingBlock, plan);
+            var contentHeight = LayoutContainerContents(element, borderBounds, box, childContainingBlock, plan, enclosingLine);
             naturalHeight = contentHeight + box.PaddingTop + box.PaddingBottom + box.BorderTop + box.BorderBottom;
         }
         else
@@ -342,7 +342,7 @@ public sealed partial class LayoutEngine
     }
 
     private float LayoutInlineGroup(Element container, List<CssFlowItem> items, Rect content, float startY,
-        List<CssFloatArea> floats, CssContainingBlock containingBlock, CssLayoutPlan plan)
+        List<CssFloatArea> floats, CssContainingBlock containingBlock, CssLayoutPlan plan, InlineTextLine? enclosingLine)
     {
         var pieces = new List<CssInlinePiece>();
         foreach (var item in items)
@@ -372,6 +372,9 @@ public sealed partial class LayoutEngine
                 pieces.Add(CreateAtomicInlinePiece(element, box, content.Width));
         }
 
+        var font = ControlDrawing.ResolveFont(container, HTMLElement.HtmlTextDefaultFontSize);
+        var strutHeight = ControlDrawing.GetStyledLineHeight(container, font.Size);
+        var strutBaseline = TextMetrics.GetBaselineOffset(font, strutHeight);
         var y = startY;
         var index = 0;
         var lineIndex = 0;
@@ -427,6 +430,16 @@ public sealed partial class LayoutEngine
 
             var baseline = line.Max(piece => piece.Baseline);
             var descent = line.Max(piece => piece.Height - piece.Baseline);
+            InlineTextLine? textLine = null;
+            if (line.Any(piece => piece.Text != null || piece.HasTextBaseline))
+            {
+                baseline = Math.Max(baseline, strutBaseline);
+                descent = Math.Max(descent, strutHeight - strutBaseline);
+                var absoluteBaseline = y + baseline;
+                textLine = enclosingLine != null && Math.Abs(enclosingLine.Baseline - absoluteBaseline) < 0.01f
+                    ? enclosingLine
+                    : new InlineTextLine(absoluteBaseline, absoluteBaseline - strutBaseline, strutHeight);
+            }
             var lineHeight = baseline + descent;
             var indent = lineIndex == 0
                 ? ControlDrawing.ResolveTextLength(container, "text-indent", GetFontSize(container))
@@ -441,16 +454,19 @@ public sealed partial class LayoutEngine
                     Math.Max(0, piece.Height - piece.MarginTop - piece.MarginBottom));
                 if (piece.SourceNode is { } sourceNode)
                 {
+                    textLine!.Include(bounds);
                     plan.AddHtmlTextFragment(sourceNode, new HtmlTextFragment(
-                        piece.Text!, bounds, piece.SourceOffset, piece.SourceCharOffsets, piece.SourceLength,
+                        piece.Text!, bounds, textLine, piece.SourceOffset, piece.SourceCharOffsets, piece.SourceLength,
                         ControlDrawing.ResolveTextDirection(piece.Element),
                         ControlDrawing.ResolveUnicodeBidi(piece.Element)));
                 }
                 else if (piece.Text != null && piece.Element is ControlText text)
                 {
+                    textLine!.Include(bounds);
                     plan.AddTextFragment(text, new TextLayoutFragment(
                         piece.Text,
                         bounds,
+                        textLine,
                         ControlDrawing.ResolveTextDirection(text),
                         ControlDrawing.ResolveUnicodeBidi(text)));
                     plan.Union(text, bounds);
@@ -462,7 +478,7 @@ public sealed partial class LayoutEngine
                     var display = CssKeyword(piece.Element, "display");
                     if (display == "inline-block")
                         LayoutBlock(piece.Element, ResolveCssBox(piece.Element, content.Width, float.NaN), bounds,
-                            containingBlock, plan);
+                            containingBlock, plan, piece.HasTextBaseline ? textLine : null);
                     else
                         plan.Set(piece.Element, bounds);
                     if (display == "inline-table")
@@ -767,6 +783,9 @@ public sealed partial class LayoutEngine
             ? tableSize.Height
             : ResolveAtomicOuterHeight(element, box, outerWidth, float.MaxValue);
         var baseline = outerHeight + box.MarginTop;
+        var textInlineBlock = element is HTMLElement { AcceptsDirectTextContent: true, VisualSidecars.Count: 0,
+                ChildNodes: [Square.UI.Text { Length: > 0 }] } &&
+            CssKeyword(element, "display") == "inline-block" && !element.ClipsOverflow();
         if (element is Square.Controls.Button or HTMLElement { TagName: "button" })
         {
             var font = ControlDrawing.ResolveFont(element,
@@ -787,11 +806,24 @@ public sealed partial class LayoutEngine
             baseline = box.MarginTop + Math.Clamp(lineTop +
                 TextMetrics.GetBaselineOffset(font, lineHeight), 0, outerHeight);
         }
+        else if (textInlineBlock)
+        {
+            // A text-only inline-block sits on its last text baseline, including when it wraps.
+            var font = ControlDrawing.ResolveFont(element, HTMLElement.HtmlTextDefaultFontSize);
+            var lineHeight = ControlDrawing.GetStyledLineHeight(element, font.Size);
+            var contentHeight = float.IsNaN(box.Height)
+                ? outerHeight - box.BorderTop - box.PaddingTop - box.PaddingBottom - box.BorderBottom
+                : element.Measure(new Size(Math.Max(0, outerWidth - box.BorderLeft - box.PaddingLeft -
+                    box.PaddingRight - box.BorderRight), float.MaxValue)).Height;
+            baseline = box.MarginTop + box.BorderTop + box.PaddingTop + Math.Max(0, contentHeight - lineHeight) +
+                TextMetrics.GetBaselineOffset(font, lineHeight);
+        }
         return new CssInlinePiece(element, null,
             outerWidth + box.MarginLeft + box.MarginRight,
             outerHeight + box.MarginTop + box.MarginBottom,
             baseline,
-            box.MarginLeft, box.MarginTop, box.MarginRight, box.MarginBottom, false, false, true, true);
+            box.MarginLeft, box.MarginTop, box.MarginRight, box.MarginBottom, false, false, true, true,
+            HasTextBaseline: textInlineBlock);
     }
 
     private sealed class InlineTextWrapper
@@ -1224,7 +1256,8 @@ public sealed partial class LayoutEngine
     private readonly record struct CssInlinePiece(Element Element, string? Text, float Width, float Height, float Baseline,
         float MarginLeft, float MarginTop, float MarginRight, float MarginBottom, bool IsCollapsibleSpace, bool ForceBreak,
         bool PreserveWhitespace, bool AllowWrap, List<Element>? InlineAncestors = null,
-        Square.UI.Text? SourceNode = null, int SourceOffset = 0, int[]? SourceCharOffsets = null, int SourceLength = 0)
+        Square.UI.Text? SourceNode = null, int SourceOffset = 0, int[]? SourceCharOffsets = null, int SourceLength = 0,
+        bool HasTextBaseline = false)
     {
         public static CssInlinePiece LineBreak(Element element, List<Element>? ancestors = null) =>
             new(element, null, 0, 0, 0, 0, 0, 0, 0, false, true, true, true, ancestors);

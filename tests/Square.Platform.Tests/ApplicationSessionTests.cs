@@ -307,6 +307,69 @@ public sealed partial class ApplicationSessionTests
         Assert.Equal(1, clicks);
     }
 
+    [Theory]
+    [InlineData(RenderMode.FullFrame)]
+    [InlineData(RenderMode.DirtyRegion)]
+    public void ContextMenuCoversSelectionAndCopyKeepsItsRange(RenderMode mode)
+    {
+        var root = new View();
+        var text = new TextControl("Select this message to copy it.");
+        text.Style.Set("user-select", "text");
+        text.Style.Set("line-height", "26px");
+        text.Style.Set("selection-background", "#ff00ff");
+        var copy = new MenuItem { TextContent = "Copy" };
+        var menu = new ContextMenu();
+        menu.Children.Add(copy);
+        root.Children.Add(text);
+        root.Children.Add(menu);
+        var window = new AppWindow("selection", 400, 160) { RenderingMode = mode };
+        window.Load(root);
+        text.AddEventListener(StandardEvents.ContextMenu, e =>
+        {
+            var pointer = (PointerEvent)e;
+            menu.OpenAt(new Point(pointer.ClientX, pointer.ClientY));
+        });
+        copy.AddEventListener(StandardEvents.PointerDown, e => e.PreventDefault());
+        var selection = window.Document.GetSelection();
+        string? copied = null;
+        copy.Command = _ => copied = selection.ToString();
+
+        var host = new FakeHost();
+        host.Resize(new Size(400, 160));
+        using var session = new ApplicationSession(window, host);
+        session.Attach();
+        var left = (int)text.Geometry.Left;
+        var top = (int)text.Geometry.Top;
+        void Pointer(int x, int y, PointerAction action, MouseButton button = MouseButton.Left) =>
+            host.RaisePointer(new PointerInput(new Point(left + x, top + y), action, button: button));
+        byte[] Pixel(int x, int y) => host.LastFrame!.GetPixel(left + x, top + y).ToArray();
+
+        Pointer(0, 10, PointerAction.Down);
+        Pointer(340, 10, PointerAction.Up);
+        Assert.Equal(text.TextContent, selection.ToString());
+        var range = selection.GetRangeAt(0);
+        byte[] highlight = [255, 0, 255, 255];
+        Assert.Equal(highlight, Pixel(48, 4));
+
+        Pointer(40, 1, PointerAction.Down, MouseButton.Right);
+        Pointer(40, 1, PointerAction.Up, MouseButton.Right);
+        Assert.True(menu.IsOpen);
+        Assert.Equal(new byte[] { 255, 255, 255, 255 }, Pixel(48, 4));
+        Assert.Equal(highlight, Pixel(4, 4));
+
+        Pointer(48, 12, PointerAction.Down);
+        Assert.Same(range, selection.GetRangeAt(0));
+        Pointer(48, 12, PointerAction.Up);
+        Assert.False(menu.IsOpen);
+        Assert.Equal(text.TextContent, copied);
+        Assert.Same(range, selection.GetRangeAt(0));
+        Assert.Equal(highlight, Pixel(48, 4));
+
+        Pointer(20, 100, PointerAction.Down);
+        Pointer(20, 100, PointerAction.Up);
+        Assert.Equal("", selection.ToString());
+    }
+
     [Fact]
     public void FocusLossPreservesScheduledFrameAndPresentsItOnTick()
     {

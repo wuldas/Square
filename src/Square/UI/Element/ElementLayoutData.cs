@@ -15,6 +15,7 @@ internal sealed class ElementLayoutData
 internal readonly record struct TextLayoutFragment(
     string Text,
     Rect Bounds,
+    InlineTextLine Line,
     BidiDirection Direction,
     BidiTextMode UnicodeBidi);
 

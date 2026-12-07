@@ -13,11 +13,29 @@ namespace Square.Rendering;
 internal readonly record struct HtmlTextFragment(
     string Text,
     Rect Bounds,
+    InlineTextLine Line,
     int SourceOffset,
     int[]? SourceCharOffsets,
     int SourceLength,
     BidiDirection Direction,
     BidiTextMode UnicodeBidi);
+
+// Text runs on one baseline share a selection band even when their font sizes differ.
+// Only text contributes to the band: a wrapped inline-block can occupy several lines.
+internal sealed class InlineTextLine(float baseline, float top, float height)
+{
+    public float Baseline { get; } = baseline;
+    public float Top { get; private set; } = top;
+    public float Bottom { get; private set; } = top + height;
+
+    public void Include(Rect run)
+    {
+        Top = Math.Min(Top, run.Top);
+        Bottom = Math.Max(Bottom, run.Bottom);
+    }
+
+    public Rect SelectionBand(Rect run) => new(run.X, Top, run.Width, Bottom - Top);
+}
 
 internal sealed class HtmlTextLayoutData
 {

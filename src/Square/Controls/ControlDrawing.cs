@@ -180,7 +180,8 @@ internal static class ControlDrawing
         float? lineHeight = null, bool useStyledColor = true, Size? maxSize = null,
         BidiDirection? direction = null, BidiTextMode? unicodeBidi = null,
         TextWrappingOptions? wrappingOptions = null, float additionalLetterSpacing = 0,
-        Square.UI.Text? sourceNode = null, int sourceOffset = 0, int[]? sourceCharOffsets = null, int sourceLength = -1)
+        Square.UI.Text? sourceNode = null, int sourceOffset = 0, int[]? sourceCharOffsets = null, int sourceLength = -1,
+        Square.Rendering.InlineTextLine? inlineLine = null)
     {
         if (string.IsNullOrEmpty(text)) return;
         var font = ResolveFont(element, defaultSize);
@@ -188,6 +189,7 @@ internal static class ControlDrawing
         var whiteSpace = ResolveWhiteSpace(element);
         var layout = new TextLayout(text, font)
         {
+            InlineLine = inlineLine,
             MaxSize = maxSize ?? new Size(float.MaxValue, float.MaxValue),
             Alignment = ResolveTextAlignment(element),
             Direction = direction ?? ResolveTextDirection(element),

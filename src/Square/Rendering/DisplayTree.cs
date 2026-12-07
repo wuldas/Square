@@ -599,64 +599,37 @@ public sealed class DisplayTree
     /// 渲染显示树。<paramref name="dirtyClip"/> 为 client 屏幕空间裁剪区；仅重放与之相交的节点。
     /// 本方法不修改 damage/提交状态。
     /// </summary>
-    public void Render(IRenderContext ctx, Rect? dirtyClip)
-    {
-        if (dirtyClip is { IsEmpty: true })
-            return;
-        RenderRegion(ctx, dirtyClip);
-    }
+    public void Render(IRenderContext ctx, Rect? dirtyClip) => RenderRegion(ctx, dirtyClip);
 
     /// <summary>分别裁剪并渲染多个脏区，避免绘制它们之间未变化的区域。</summary>
     public void Render(IRenderContext ctx, IReadOnlyList<Rect> dirtyClips)
     {
         foreach (var dirtyClip in dirtyClips)
-        {
-            if (!dirtyClip.IsEmpty)
-                RenderRegion(ctx, dirtyClip);
-        }
+            RenderRegion(ctx, dirtyClip);
     }
 
-    private void RenderRegion(IRenderContext ctx, Rect? dirtyClip)
+    internal void RenderRegion(IRenderContext ctx, Rect? dirtyClip, Action<IRenderContext>? paintSelection = null,
+        IPopupElement? selectionPopup = null)
     {
-        if (dirtyClip is { } clip)
-        {
-            ctx.PushClip(clip);
-            RenderNormal(ctx, clip);
-            RenderFixed(ctx, clip);
-            RenderPopups(ctx, clip);
-            ctx.PopClip();
-        }
-        else
-        {
-            RenderNormal(ctx, dirtyClip);
-            RenderFixed(ctx, dirtyClip);
-            RenderPopups(ctx, dirtyClip);
-        }
-    }
+        if (dirtyClip is { IsEmpty: true }) return;
+        if (dirtyClip is { } region) ctx.PushClip(region);
 
-    private void RenderNormal(IRenderContext ctx, Rect? dirtyClip)
-    {
         if (!_fixedRootSet.Contains(_root))
             _root.RenderPrepared(ctx, dirtyClip, _fixedRootSet, Matrix3x2.Identity, _frameStamp);
-    }
-
-    private void RenderFixed(IRenderContext ctx, Rect? dirtyClip)
-    {
         foreach (var root in _fixedRoots)
             root.RenderPrepared(ctx, dirtyClip, _fixedRootSet, Matrix3x2.Identity, _frameStamp);
-    }
 
-    private void RenderPopups(IRenderContext ctx, Rect? dirtyClip)
-    {
+        // Paint a selection immediately above its own content and below higher popups.
+        if (selectionPopup == null) paintSelection?.Invoke(ctx);
         foreach (var popup in _popups)
         {
-            if (!popup.IsPopupOpen) continue;
-            if (popup is Element { IsVisible: false } ||
-                popup is Element hidden && (!hidden.IsCssDisplayed() || hidden.IsCssVisibilityHidden())) continue;
+            if (!IsVisibleOpenPopup(popup)) continue;
             var visualBounds = popup is Element element ? DisplayNode.GetPopupVisualBounds(element) : popup.PopupBounds;
             if (dirtyClip is { } clip && !visualBounds.IntersectsWith(clip)) continue;
             popup.PaintPopup(ctx);
+            if (ReferenceEquals(popup, selectionPopup)) paintSelection?.Invoke(ctx);
         }
+        if (dirtyClip.HasValue) ctx.PopClip();
     }
 
     /// <summary>对所有打开的弹出层进行命中测试。</summary>
@@ -907,6 +880,23 @@ public sealed class DisplayTree
         // built directly against the source node and its UTF-16 offsets.
         var sourceNode = command.Text.SourceNode;
         var sourceIdentity = sourceNode != null;
+        var inlineLine = command.Text.InlineLine;
+        var contentBox = inlineLine != null && sourceNode != null && element.Style.Get("display") == "inline-block"
+            ? LayoutEngine.ResolveContentRect(element) : (Rect?)null;
+
+        Rect SelectionBounds(Rect advance, Rect inkAndAdvance)
+        {
+            if (inlineLine == null) return inkAndAdvance;
+            var band = inlineLine.SelectionBand(inkAndAdvance);
+            if (contentBox is not { } content) return band;
+            // Include the inline box's padding at its text edges. Interior selections still end at the caret.
+            var left = Math.Abs(advance.Left - content.Left) < 0.01f
+                ? Math.Min(band.Left, element.Geometry.Left) : band.Left;
+            var right = Math.Abs(advance.Right - content.Right) < 0.01f
+                ? Math.Max(band.Right, element.Geometry.Right) : band.Right;
+            return new Rect(left, band.Y, right - left, band.Height);
+        }
+
         if (command.Text.TryGetAuthoritativeSnapshot(out var authoritative))
         {
             var authoritativeCharacters = authoritative.Lines
@@ -923,7 +913,7 @@ public sealed class DisplayTree
                         cluster.StartOffset,
                         cluster.EndOffset,
                         bounds,
-                        selection)
+                        SelectionBounds(bounds, selection))
                     {
                         Direction = cluster.Direction
                     };
@@ -978,7 +968,8 @@ public sealed class DisplayTree
                     selectionTop,
                     selectionRight - selectionLeft,
                     selectionBottom - selectionTop);
-                characters.Add(new TextCharacterFragment(startOffset, endOffset, bounds, selectionBounds)
+                characters.Add(new TextCharacterFragment(startOffset, endOffset, bounds,
+                    SelectionBounds(bounds, selectionBounds))
                 {
                     Direction = visualRune.Direction
                 });

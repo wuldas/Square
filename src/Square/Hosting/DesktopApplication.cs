@@ -876,8 +876,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
                     DpiScale = _host.DpiScale
                 });
                 captureContext.Clear(MainWindow.Background);
-                _displayTree.Render(captureContext);
-                RenderTextSelection(captureContext);
+                RenderDocument(captureContext);
                 RenderDiagnosticsOverlay(captureContext);
                 captureContext.Flush();
                 completion.SetResult(((IRenderBitmapSource)captureContext).CaptureBitmap());
@@ -1319,13 +1318,9 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
                 else
                 {
                     foreach (var dirtyRect in dirty)
-                        _renderContext.Clear(MainWindow.Background, dirtyRect);
-                    _displayTree.Render(_renderContext, dirty);
-                    foreach (var dirtyRect in dirty)
                     {
-                        _renderContext.PushClip(dirtyRect);
-                        RenderTextSelection(_renderContext);
-                        _renderContext.PopClip();
+                        _renderContext.Clear(MainWindow.Background, dirtyRect);
+                        RenderDocument(_renderContext, dirtyRect);
                     }
                     RenderInspectorOverlay(_renderContext);
                     RenderDiagnosticsOverlay(_renderContext);
@@ -1568,12 +1563,14 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         _layout.MeasureAndArrange(_document.Body, bodyBounds);
     }
 
+    private void RenderDocument(IRenderContext context, Rect? dirtyClip = null) =>
+        _displayTree.RenderRegion(context, dirtyClip, _textSelection == null ? null : RenderTextSelection, _textSelection?.Popup);
+
     private void RenderFullFrame()
     {
         if (_renderContext == null) return;
         _renderContext.Clear(MainWindow.Background);
-        _displayTree.Render(_renderContext);
-        RenderTextSelection(_renderContext);
+        RenderDocument(_renderContext);
         RenderInspectorOverlay(_renderContext);
         RenderDiagnosticsOverlay(_renderContext);
         _renderContext.Flush();
@@ -1986,9 +1983,14 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         {
             UpdateHoverPath(hit);
             UpdateActivePath(hit);
-            hit?.DispatchTrusted(pointerInput is { } downInput
+            if (hit?.DispatchTrusted(pointerInput is { } downInput
                 ? StandardEvents.CreatePointerDown(downInput)
-                : StandardEvents.CreatePointerDown());
+                : StandardEvents.CreatePointerDown()) == false)
+            {
+                // The release may still activate a command that operates on the current selection.
+                RenderFrame();
+                return;
+            }
         }
         _draggingSplitter = FindAncestor<Splitter>(hit);
         _pendingSplitterPoint = null;
@@ -2492,7 +2494,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         var root = FindUserSelectRoot(hit);
         if (root == null) return false;
 
-        var selection = new TextSelectionState(root, CollectSelectableText(root));
+        var selection = new TextSelectionState(FindSelectionPopup(hit), CollectSelectableText(root));
         var selectionPoint = FindTextSelectionPoint(selection, hit, point);
         if (selectionPoint.Index < 0) return false;
 
@@ -2648,6 +2650,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
             return fragments[0];
 
         var characters = new List<TextCharacterFragment>();
+        var paintedRuns = new List<(int Offset, TextFragment Fragment)>(fragments.Count);
         var bounds = Rect.Empty;
         var searchFrom = 0;
         foreach (var fragment in fragments)
@@ -2656,6 +2659,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
             var fragmentStart = selectableText.IndexOf(fragment.Text, searchFrom, StringComparison.Ordinal);
             if (fragmentStart < 0)
                 fragmentStart = Math.Min(searchFrom, selectableText.Length);
+            paintedRuns.Add((fragmentStart, fragment));
             foreach (var character in fragment.Characters)
             {
                 characters.Add(new TextCharacterFragment(
@@ -2670,7 +2674,10 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
             searchFrom = Math.Min(selectableText.Length, fragmentStart + fragment.Text.Length);
         }
 
-        return new TextFragment(element, selectableText, fragments[0].Font, bounds, characters);
+        return new TextFragment(element, selectableText, fragments[0].Font, bounds, characters)
+        {
+            PaintedRuns = paintedRuns
+        };
     }
 
     private static TextSelectionPoint FindTextSelectionPoint(TextSelectionState selection, Element? hit, Point point)
@@ -2933,13 +2940,23 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         Brush foreground,
         Point visualOffset)
     {
+        if (fragment.PaintedRuns is { } paintedRuns)
+        {
+            foreach (var (offset, run) in paintedRuns)
+            {
+                var from = Math.Max(0, startOffset - offset);
+                var to = Math.Min(run.Text.Length, endOffset - offset);
+                if (to > from) RenderSelectedTextRuns(context, run, from, to, background, foreground, visualOffset);
+            }
+            return;
+        }
         var characters = fragment.Characters;
         if (fragment.Layout != null)
         {
             foreach (var selectionRect in fragment.Layout.GetSelectionRects(startOffset, endOffset - startOffset))
             {
                 var layoutBounds = selectionRect.Offset(fragment.LayoutOrigin.X, fragment.LayoutOrigin.Y);
-                var bounds = Translate(layoutBounds, visualOffset);
+                var bounds = Translate(fragment.Layout.InlineLine?.SelectionBand(layoutBounds) ?? layoutBounds, visualOffset);
                 foreach (var character in characters)
                 {
                     if (character.EndOffset <= startOffset || character.StartOffset >= endOffset) continue;
@@ -2948,6 +2965,14 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
                         character.Bounds.Left > layoutBounds.Right + 0.01f)
                         continue;
                     bounds = Rect.Union(bounds, Translate(character.SelectionBounds, visualOffset));
+                }
+                // Adjacent inline runs must share a device-pixel edge at fractional advances and DPI scales.
+                if (fragment.Layout.InlineLine != null)
+                {
+                    var scale = context.DpiScale;
+                    var left = MathF.Round(bounds.Left * scale) / scale;
+                    var right = MathF.Round(bounds.Right * scale) / scale;
+                    bounds = new Rect(left, bounds.Top, right - left, bounds.Height);
                 }
                 context.FillRect(bounds, background);
                 context.PushClip(bounds);
@@ -3070,9 +3095,16 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         return (focus, anchor);
     }
 
-    private sealed class TextSelectionState(Element root, List<TextSelectionItem> items)
+    private static IPopupElement? FindSelectionPopup(Element? element)
     {
-        public Element Root { get; } = root;
+        for (var current = element; current != null; current = VisualAncestorOf(current))
+            if (current is IPopupElement { IsLayoutOverlay: true } popup) return popup;
+        return null;
+    }
+
+    private sealed class TextSelectionState(IPopupElement? popup, List<TextSelectionItem> items)
+    {
+        public IPopupElement? Popup { get; } = popup;
         public List<TextSelectionItem> Items { get; } = items;
         public TextSelectionPoint Anchor { get; set; }
         public TextSelectionPoint Focus { get; set; }

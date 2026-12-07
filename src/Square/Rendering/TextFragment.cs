@@ -10,6 +10,8 @@ public sealed record TextFragment(Element Element, string Text, Font Font, Rect 
     private readonly int[] _textElementStarts = StringInfo.ParseCombiningCharacters(Text);
     /// <summary>生成该片段的原始布局；存在时可在选择前景重绘中保持 shaping。</summary>
     public TextLayout? Layout { get; init; }
+    // A selectable control can expose one logical string painted with several fonts or line origins.
+    internal IReadOnlyList<(int Offset, TextFragment Fragment)>? PaintedRuns { get; init; }
     /// <summary>原始布局在 DisplayTree 中的绘制原点。</summary>
     public Point LayoutOrigin { get; init; }
     /// <summary>源 DOM Text 节点（HTML 混合文本；Square 控件文本为 null，继续走启发式定位）。</summary>

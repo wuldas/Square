@@ -465,7 +465,8 @@ public abstract partial class HTMLElement : Square.UI.Element, IFocusableElement
                     sourceNode: text,
                     sourceOffset: fragment.SourceOffset,
                     sourceCharOffsets: fragment.SourceCharOffsets,
-                    sourceLength: fragment.SourceLength);
+                    sourceLength: fragment.SourceLength,
+                    inlineLine: fragment.Line);
             }
         }
     }

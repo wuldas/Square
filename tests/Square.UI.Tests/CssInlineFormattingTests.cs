@@ -148,6 +148,88 @@ public class CssInlineFormattingTests
     }
 
     [Fact]
+    public void MixedInlineTextUsesOneBaselineAndSelectionBandPerLine()
+    {
+        var paragraph = new HTMLParagraphElement();
+        paragraph.Style.Set("font-size", "16px");
+        paragraph.Style.Set("line-height", "26px");
+        paragraph.ChildNodes.Add(new Square.UI.Text("正文 "));
+        var bold = new Square.Controls.Text("Bold");
+        bold.Style.Set("display", "inline");
+        bold.Style.Set("font-weight", "bold");
+        paragraph.Children.Add(bold);
+        var code = new HTMLCodeElement();
+        code.Style.Set("display", "inline-block");
+        code.Style.Set("font-family", "monospace");
+        code.Style.Set("font-size", "11px");
+        code.Style.Set("line-height", "15px");
+        code.Style.Set("padding", "0 4px");
+        code.ChildNodes.Add(new Square.UI.Text("get_id"));
+        paragraph.Children.Add(code);
+        paragraph.ChildNodes.Add(new Square.UI.Text(" ending"));
+
+        var layout = new LayoutEngine();
+        var tree = new DisplayTree();
+        foreach (var width in new[] { 400, 70 })
+        {
+            layout.MeasureAndArrange(paragraph, new Size(width, 140));
+            tree.BuildFrom(paragraph);
+            var fragments = tree.CollectTextFragments(paragraph);
+            var first = fragments.First(fragment => fragment.Text == "正文");
+            var last = fragments.Single(fragment => fragment.Text == "ending");
+            var codeRun = Assert.Single(fragments, fragment => fragment.Element == code);
+            Assert.Equal(code.Geometry.Left, codeRun.Characters[0].SelectionBounds.Left, 2);
+            Assert.Equal(code.Geometry.Right, codeRun.Characters[^1].SelectionBounds.Right, 2);
+            Assert.InRange(codeRun.Characters[1].SelectionBounds.Left, code.Geometry.Left + 4, code.Geometry.Right - 4);
+            const float lineHeight = 26;
+            var firstBaseline = Baseline(first);
+            foreach (var fragment in fragments)
+            {
+                // Derive the expected line from the painted text, independently of the selection.
+                var lineIndex = MathF.Round((Baseline(fragment) - firstBaseline) / lineHeight);
+                Assert.Equal(firstBaseline + lineIndex * lineHeight, Baseline(fragment), 2);
+                foreach (var character in fragment.Characters)
+                {
+                    Assert.Equal(first.Bounds.Top + lineIndex * lineHeight, character.SelectionBounds.Top, 2);
+                    Assert.Equal(lineHeight, character.SelectionBounds.Height, 2);
+                }
+            }
+            Assert.Equal(width == 400, Math.Abs(Baseline(first) - Baseline(last)) < 0.01f);
+        }
+
+        static float Baseline(TextFragment fragment) => fragment.LayoutOrigin.Y +
+            TextMetrics.GetBaselineOffset(fragment.Font, fragment.Font.Size * fragment.Layout!.LineHeight);
+    }
+
+    [Fact]
+    public void WrappedInlineCodeAlignsItsLastLineWithFollowingText()
+    {
+        var paragraph = new HTMLParagraphElement();
+        paragraph.Style.Set("line-height", "24px");
+        var code = new HTMLCodeElement();
+        code.Style.Set("display", "inline-block");
+        code.Style.Set("width", "60px");
+        code.Style.Set("font-size", "12px");
+        code.Style.Set("line-height", "16px");
+        code.Style.Set("white-space", "pre-wrap");
+        code.ChildNodes.Add(new Square.UI.Text("some_long_identifier  with spaces"));
+        paragraph.Children.Add(code);
+        paragraph.ChildNodes.Add(new Square.UI.Text("尾"));
+
+        new LayoutEngine().MeasureAndArrange(paragraph, new Size(200, 140));
+        var tree = new DisplayTree();
+        tree.BuildFrom(paragraph);
+        var runs = tree.CollectTextFragments(paragraph);
+        var codeRuns = runs.Where(run => run.Element == code).ToArray();
+        var tail = Assert.Single(runs, run => run.Text == "尾");
+        Assert.True(codeRuns[^1].LayoutOrigin.Y > codeRuns[0].LayoutOrigin.Y);
+        Assert.Equal(16, codeRuns[0].Characters[0].SelectionBounds.Height, 2);
+        var last = codeRuns[^1].Characters[^1].SelectionBounds;
+        Assert.Equal(tail.Characters[0].SelectionBounds.Top, last.Top, 2);
+        Assert.Equal(tail.Characters[0].SelectionBounds.Bottom, last.Bottom, 2);
+    }
+
+    [Fact]
     public void InlineBlockLaysOutChildrenInsideItsBoxModel()
     {
         var root = InlineRoot(100);
