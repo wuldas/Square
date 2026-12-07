@@ -64,6 +64,17 @@ public sealed class TrueTypeInstructionTests
     }
 
     [Theory]
+    [InlineData(0x31, 0x30, 3f)]
+    [InlineData(0x30, 0x31, 3.25f)]
+    public void GrayscalePreservesCurvePointsAfterBothAxesAreInterpolated(byte firstIup, byte secondIup, float expectedY)
+    {
+        // Arial's D aligns curve points to a stem after IUP. Only the earlier stem rounding should move ink.
+        var points = Fit([1.25f, 3.25f], [0x00, firstIup, 0xb0, 0, 0x2f, secondIup, 0xb0, 1, 0x3c]);
+        Assert.Equal(1f, points[0].Point.Y);
+        Assert.Equal(expectedY, points[1].Point.Y);
+    }
+
+    [Theory]
     [InlineData(0x36)]
     [InlineData(0x37)]
     public void ShiftZoneConsumesItsOperand(byte shift)

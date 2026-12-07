@@ -1745,9 +1745,8 @@ namespace Square.ThirdParty.TrueType
         private Vector2 GrayscaleDisplacement(Vector2 displacement)
         {
             // Late pixel-pattern adjustments can flatten curves after IUP has fitted both axes.
-            // Keep the fitted heights while still executing the instruction and marking touches.
-            if (this.BothAxesInterpolated) displacement.Y = 0;
-            return displacement;
+            // Preserve the fitted positions while still executing the instruction and marking touches.
+            return this.BothAxesInterpolated ? Vector2.Zero : displacement;
         }
 
         private float Round(float value)
