@@ -151,14 +151,17 @@ internal sealed class FontEntry
     public int Offset => _offset;
 
     /// <summary>获取字体文件字节。</summary>
-    public byte[]? GetData() => EnsureData();
+    public byte[]? GetData()
+    {
+        lock (_infoGate) return EnsureData();
+    }
 
-    internal int GetFaceIndex(byte[] data)
+    internal int GetFaceIndex(ReadOnlySpan<byte> data)
     {
         if (_offset == 0) return _collectionIndex;
-        if (data.Length >= 12 && data.AsSpan(0, 4).SequenceEqual("ttcf"u8))
+        if (data.Length >= 12 && data[..4].SequenceEqual("ttcf"u8))
         {
-            var count = Math.Min(BinaryPrimitives.ReadUInt32BigEndian(data.AsSpan(8)), (uint)(data.Length - 12) / 4);
+            var count = Math.Min(BinaryPrimitives.ReadUInt32BigEndian(data[8..]), (uint)(data.Length - 12) / 4);
             for (var index = 0; index < count; index++)
                 if (OpenTypeFace.GetFaceOffset(data, index) == _offset) return index;
         }
@@ -187,7 +190,12 @@ internal sealed class FontEntry
         lock (_infoGate)
         {
             if (_fontInfoInitialized) return _info;
-            if (EnsureData() is { } data) _info = OpenTypeFace.Load(data, GetFaceIndex(data));
+            if (_data == null && _path != null && OperatingSystem.IsWindows() && MappedFontFile.TryOpen(_path) is { } mapped)
+            {
+                try { _info = OpenTypeFace.Load(mapped.Memory, GetFaceIndex(mapped.GetSpan())); }
+                finally { if (_info == null) ((IDisposable)mapped).Dispose(); }
+            }
+            else if (EnsureData() is { } data) _info = OpenTypeFace.Load(data, GetFaceIndex(data));
             _fontInfoInitialized = true;
             return _info;
         }
@@ -196,6 +204,7 @@ internal sealed class FontEntry
     private byte[]? EnsureData()
     {
         if (_data != null) return _data;
+        if (_info != null) return _data = _info.CopyFontData();
         if (string.IsNullOrEmpty(_path)) return null;
         try
         {

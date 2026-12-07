@@ -6,14 +6,16 @@ namespace Square.Text.Glyph;
 internal sealed class OpenTypeFace
 {
     private readonly HarfBuzzSharp.Font _font;
+    private readonly ReadOnlyMemory<byte> _data;
     private readonly Lazy<TrueTypeGridFitter?> _gridFitter;
     private readonly int _ascent;
     private readonly int _descent;
     private readonly int _lineGap;
 
-    private OpenTypeFace(HarfBuzzSharp.Face face, byte[] data, int offset)
+    private OpenTypeFace(HarfBuzzSharp.Face face, ReadOnlyMemory<byte> data, int offset)
     {
         Face = face;
+        _data = data;
         UnitsPerEm = face.UnitsPerEm;
         _font = CreateFont(UnitsPerEm);
         _gridFitter = new(() => TrueTypeGridFitter.Create(data, offset));
@@ -35,30 +37,61 @@ internal sealed class OpenTypeFace
     internal object? BitmapStrikeCacheKey { get; }
     internal int GlyphCount => Face.GlyphCount;
 
-    internal static unsafe OpenTypeFace? Load(byte[] bytes, int index)
+    internal static OpenTypeFace? Load(ReadOnlyMemory<byte> bytes, int index)
     {
-        var offset = GetFaceOffset(bytes, index);
+        var offset = GetFaceOffset(bytes.Span, index);
         if (offset < 0) return null;
-        fixed (byte* data = bytes)
+        using var blob = ShareFontBytes(bytes);
+        var face = new RetainedFace(blob, index);
+        using var head = face.ReferenceTable(new HarfBuzzSharp.Tag('h', 'e', 'a', 'd'));
+        using var hhea = face.ReferenceTable(new HarfBuzzSharp.Tag('h', 'h', 'e', 'a'));
+        using var cmap = face.ReferenceTable(new HarfBuzzSharp.Tag('c', 'm', 'a', 'p'));
+        if (head.Length >= 54 && hhea.Length >= 36 && cmap.Length >= 4 && face.GlyphCount > 0 && face.UnitsPerEm > 0)
         {
-            using var blob = new HarfBuzzSharp.Blob((nint)data, bytes.Length, HarfBuzzSharp.MemoryMode.Duplicate);
-            var face = new HarfBuzzSharp.Face(blob, index);
-            using var head = face.ReferenceTable(new HarfBuzzSharp.Tag('h', 'e', 'a', 'd'));
-            using var hhea = face.ReferenceTable(new HarfBuzzSharp.Tag('h', 'h', 'e', 'a'));
-            using var cmap = face.ReferenceTable(new HarfBuzzSharp.Tag('c', 'm', 'a', 'p'));
-            if (head.Length >= 54 && hhea.Length >= 36 && cmap.Length >= 4 && face.GlyphCount > 0 && face.UnitsPerEm > 0)
-            {
-                face.MakeImmutable();
-                return new OpenTypeFace(face, bytes, offset);
-            }
-            face.Dispose();
-            return null;
+            face.MakeImmutable();
+            return new OpenTypeFace(face, bytes, offset);
         }
+        face.Dispose();
+        return null;
+    }
+
+    private static unsafe HarfBuzzSharp.Blob ShareFontBytes(ReadOnlyMemory<byte> bytes)
+    {
+        // The grid fitter and HarfBuzz read the same immutable snapshot. Native shapers can outlive this face.
+        var pin = bytes.Pin();
+        try
+        {
+            return new HarfBuzzSharp.Blob((nint)pin.Pointer, bytes.Length, HarfBuzzSharp.MemoryMode.ReadOnly, () => pin.Dispose());
+        }
+        catch
+        {
+            pin.Dispose();
+            throw;
+        }
+    }
+
+    internal byte[] CopyFontData()
+    {
+        var copy = _data.ToArray();
+        GC.KeepAlive(this);
+        return copy;
+    }
+
+    // HarfBuzzSharp 14 releases the native reference only on Dispose(true). Layouts and caches
+    // share these objects, so their final release can also be triggered by garbage collection.
+    private sealed class RetainedFace(HarfBuzzSharp.Blob blob, int index) : HarfBuzzSharp.Face(blob, index)
+    {
+        protected override void Dispose(bool disposing) => base.Dispose(true);
+    }
+
+    private sealed class RetainedFont(HarfBuzzSharp.Face face) : HarfBuzzSharp.Font(face)
+    {
+        protected override void Dispose(bool disposing) => base.Dispose(true);
     }
 
     internal HarfBuzzSharp.Font CreateFont(int scale)
     {
-        var font = new HarfBuzzSharp.Font(Face);
+        var font = new RetainedFont(Face);
         font.SetScale(scale, scale);
         font.SetFunctionsOpenType();
         return font;
@@ -86,8 +119,12 @@ internal sealed class OpenTypeFace
 
     internal void DrawGlyph(ushort index, GlyphOutline outline) => HarfBuzzGlyphOutline.Draw(_font, index, outline);
 
-    internal bool TryDrawGridFittedGlyph(ushort index, float size, GlyphOutline outline) =>
-        _gridFitter.Value?.TryDraw(index, size, UnitsPerEm, outline) == true;
+    internal bool TryDrawGridFittedGlyph(ushort index, float size, GlyphOutline outline)
+    {
+        var drawn = _gridFitter.Value?.TryDraw(index, size, UnitsPerEm, outline) == true;
+        GC.KeepAlive(this); // Grid fitting can hold spans into the mapped file across GC safepoints.
+        return drawn;
+    }
 
     // TTC offsets are relative to the entire file. A single SFNT starts at zero.
     internal static int GetFaceOffset(ReadOnlySpan<byte> data, int index)

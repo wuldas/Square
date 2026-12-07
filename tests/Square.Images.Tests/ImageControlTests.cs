@@ -42,6 +42,37 @@ public sealed class ImageControlTests
     }
 
     [Fact]
+    public void DecodedStillPaintsItsOwnBitmapUntilReplaced()
+    {
+        using var loader = new ControlledImageSourceLoader();
+        var document = new UIDocument();
+        var image = document.CreateElement<ImageControl>();
+        image.Geometry = new Rect(0, 0, 10, 10);
+        document.Body.Children.Add(image);
+        ((IComponentLifecycle)document.Body).OnAttached();
+        var loaded = false;
+        image.AddEventListener("load", () => loaded = true);
+        image.Source = loader.Source("still");
+        var source = new ImageDocumentFrameSource(ImageDecoder.Decode(CodecTestData.Png(1, 1, 8, 6, 0, [0, 1, 2, 3, 4])));
+        var decoded = source.GetFrame(0);
+        loader.WaitForRequest("still").Completion.SetResult(source);
+        DrainUntil(document, () => loaded);
+
+        using var context = new RecordingRenderContext();
+        image.Paint(context);
+        Assert.Same(decoded, context.DrawnImage);
+        Assert.False(decoded.IsDisposed);
+
+        using var replacement = new Bitmap(2, 2);
+        image.ImageContent = replacement;
+        image.Paint(context);
+        Assert.Same(replacement, context.DrawnImage);
+        Assert.True(decoded.IsDisposed);
+        ((IComponentLifecycle)document.Body).OnDetached();
+        Assert.False(replacement.IsDisposed);
+    }
+
+    [Fact]
     public void InvalidSourceRaisesLoadErrorWithoutThrowingOnDispatcher()
     {
         var document = new UIDocument();
@@ -365,8 +396,14 @@ public sealed class ImageControlTests
         Assert.Null(image.Error);
         Assert.Equal(new Size(2, 1), image.Measure(Size.Empty));
 
+        image.Geometry = new Rect(0, 0, 2, 1);
+        using var context = new RecordingRenderContext();
+        image.Paint(context);
+        var snapshot = Assert.IsType<Bitmap>(context.DrawnImage);
+        Assert.NotSame(current.GetFrame(0), snapshot);
         ((IComponentLifecycle)document.Body).OnDetached();
         Assert.True(current.IsDisposed);
+        Assert.True(snapshot.IsDisposed);
     }
 
     [Fact]
@@ -501,6 +538,7 @@ public sealed class ImageControlTests
 
     private sealed class RecordingRenderContext : IRenderContext
     {
+        public Square.Graphics.Image? DrawnImage { get; private set; }
         public Size CanvasSize => new(100, 100);
         public float DpiScale => 1f;
         public void PushTransform(System.Numerics.Matrix3x2 matrix) { }
@@ -515,7 +553,7 @@ public sealed class ImageControlTests
         public void FillGeometry(Geometry geometry, Brush brush) { }
         public void DrawGeometry(Geometry geometry, Pen pen) { }
         public void DrawText(TextLayout text, Point origin, Brush brush) { }
-        public void DrawImage(Square.Graphics.Image image, Rect dest, Rect? source = null) { }
+        public void DrawImage(Square.Graphics.Image image, Rect dest, Rect? source = null) => DrawnImage = image;
         public void PushLayer(Rect bounds, float opacity) { }
         public void PopLayer() { }
         public void Clear(Color color) { }

@@ -5,13 +5,14 @@ using Square.Resources;
 
 namespace Square.Images;
 
-internal sealed class ImageDocumentFrameSource(ImageDocument document) : IImageFrameSource
+internal sealed class ImageDocumentFrameSource(ImageDocument document) : IImageFrameSource, IStillBitmapSource
 {
     private ImageDocument? _document = document;
 
     public int Width => GetDocument().PrimaryItem.Width;
     public int Height => GetDocument().PrimaryItem.Height;
     public int FrameCount => GetDocument().Items.Count;
+    public Bitmap? StillBitmap => _document is { Items.Count: 1 } still ? still.PrimaryBitmap : null;
     public int PlayCount => GetDocument().Animation is { } animation
         ? animation.LoopsForever ? 0 : animation.PlayCount
         : 1;

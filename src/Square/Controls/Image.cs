@@ -34,7 +34,7 @@ public class Image : UIElement, ITextSelectable
         ? Rect.Empty
         : ControlDrawing.GetTextBounds(this, Source, 12f, new Point(Geometry.X + 8, Geometry.Y + 8));
 
-    private Square.Graphics.Image? DisplayImage => _sourceSurface ?? ImageContent;
+    private Square.Graphics.Image? DisplayImage => _sourceSurface ?? (_frameSource as IStillBitmapSource)?.StillBitmap ?? ImageContent;
 
     /// <inheritdoc/>
     public override Size Measure(Size availableSize)
@@ -220,11 +220,15 @@ public class Image : UIElement, ITextSelectable
     private void ApplyLoadedSource(IImageFrameSource source)
     {
         DisposeLoadedSource();
+        if (source is not IStillBitmapSource { StillBitmap: not null })
+        {
+            var surface = new Bitmap(source.Width, source.Height);
+            surface.CopyPixelsFrom(source.GetFrame(0));
+            _sourceSurface = surface;
+        }
         _frameSource = source;
-        _sourceSurface = new Bitmap(source.Width, source.Height);
         _frameIndex = 0;
         _completedPlays = 0;
-        CopyCurrentFrame();
         Error = null;
         InvalidateLayout();
         DispatchEvent(new Event("load", new EventInit { Bubbles = true }));
