@@ -125,6 +125,7 @@ public static class Program
                 AllowInspector = true,
                 AllowMemoryDiagnostics = HasOption(args, "--devtools-memory"),
                 AllowChromeInspect = HasOption(args, "--devtools-chrome-inspect"),
+                AllowChromeInput = HasOption(args, "--devtools-chrome-inspect") && HasOption(args, "--devtools-input"),
                 AllowChromeStyleEditing = chromeEditing,
                 AllowChromeConsole = chromeConsole,
                 IncludeTextContent = HasOption(args, "--devtools-chrome-inspect")

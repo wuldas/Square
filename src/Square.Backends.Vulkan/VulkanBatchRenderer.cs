@@ -224,7 +224,7 @@ internal sealed unsafe class VulkanBatchRenderer : IDisposable
     }
 
     /// <summary>Record children before parents, before the swapchain render pass begins.</summary>
-    public void RenderOffscreenLayers(CommandBuffer cmd, VulkanTextureAtlas atlas, Format format)
+    public void RenderOffscreenLayers(CommandBuffer cmd, IReadOnlyList<VulkanTextureAtlas> atlases, Format format)
     {
         if (_offscreenRendered) return;
         PrepareFrame();
@@ -246,21 +246,21 @@ internal sealed unsafe class VulkanBatchRenderer : IDisposable
             _device.Api.CmdBeginRenderPass(cmd, in begin, SubpassContents.Inline);
             var viewport = new Viewport(0, 0, resource.Width, resource.Height, 0, 1);
             _device.Api.CmdSetViewport(cmd, 0, 1, in viewport);
-            DrawTarget(cmd, atlas, id, new Extent2D(resource.Width, resource.Height));
+            DrawTarget(cmd, atlases, id, new Extent2D(resource.Width, resource.Height));
             _device.Api.CmdEndRenderPass(cmd);
         }
         _offscreenRendered = true;
     }
 
-    public void Render(CommandBuffer cmd, VulkanTextureAtlas atlas, Extent2D framebufferExtent)
+    public void Render(CommandBuffer cmd, IReadOnlyList<VulkanTextureAtlas> atlases, Extent2D framebufferExtent)
     {
         PrepareFrame();
         if (!_offscreenRendered && _targets.Skip(1).Any(target => target.Required))
             throw new InvalidOperationException("RenderOffscreenLayers must run before the root render pass.");
-        DrawTarget(cmd, atlas, 0, framebufferExtent);
+        DrawTarget(cmd, atlases, 0, framebufferExtent);
     }
 
-    private void DrawTarget(CommandBuffer cmd, VulkanTextureAtlas atlas, int targetId, Extent2D extent)
+    private void DrawTarget(CommandBuffer cmd, IReadOnlyList<VulkanTextureAtlas> atlases, int targetId, Extent2D extent)
     {
         var api = _device.Api;
         api.CmdBindPipeline(cmd, PipelineBindPoint.Graphics, _pipeline.Pipeline);
@@ -284,7 +284,8 @@ internal sealed unsafe class VulkanBatchRenderer : IDisposable
             if (right <= left || bottom <= top) continue;
             var scissor = new Rect2D(new Offset2D((int)left, (int)top), new Extent2D((uint)(right - left), (uint)(bottom - top)));
             api.CmdSetScissor(cmd, 0, 1, in scissor);
-            var descriptor = batch.SampleLayerId < 0 ? atlas.GetDescriptorSet(_pipeline) : _targets[batch.SampleLayerId].Resource!.Descriptor;
+            var descriptor = batch.SampleLayerId < 0 ? atlases[(int)batch.TextureId].GetDescriptorSet(_pipeline)
+                : _targets[batch.SampleLayerId].Resource!.Descriptor;
             api.CmdBindDescriptorSets(cmd, PipelineBindPoint.Graphics, _pipeline.PipelineLayout, 0, 1, in descriptor, 0, null);
             var material = _materials[batch.MaterialId];
             var push = material.Material?.ToPushConstants(material.StopOffset, origin) ?? default;

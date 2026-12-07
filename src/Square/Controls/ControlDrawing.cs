@@ -27,10 +27,10 @@ internal sealed class DomTextContent
 
 internal static class ControlDrawing
 {
-    internal const float ButtonOpticalCenterYOffset = 1f;
-    internal const float SelectOpticalCenterYOffset = 1f;
+    internal const float ButtonOpticalCenterYOffset = 0.5f;
+    internal const float SelectOpticalCenterYOffset = 0.5f;
 
-    private static readonly StbGlyphRasterizer FontFileRasterizer = new();
+    private static readonly ManagedGlyphRasterizer FontFileRasterizer = new();
     private static readonly object FontFileRasterizerSync = new();
 
     /// <summary>从元素 CSS 字体相关属性解析 <see cref="Font"/>（font-family/size/weight/style）。</summary>
@@ -118,6 +118,13 @@ internal static class ControlDrawing
             TextDecorationLines = ResolveTextDecorationLines(element),
             LineHeight = lineHeight / font.Size
         };
+        if (layout.TryGetAuthoritativeSnapshot(out var snapshot))
+        {
+            var bounds = snapshot.InkBounds;
+            foreach (var decoration in layout.GetDecorationRects(Point.Zero))
+                bounds = bounds.IsEmpty ? decoration : Rect.Union(bounds, decoration);
+            return bounds;
+        }
         var result = Rect.Empty;
         var hasInk = false;
         var lines = layout.GetVisualLines();
@@ -173,7 +180,8 @@ internal static class ControlDrawing
         float? lineHeight = null, bool useStyledColor = true, Size? maxSize = null,
         BidiDirection? direction = null, BidiTextMode? unicodeBidi = null,
         TextWrappingOptions? wrappingOptions = null, float additionalLetterSpacing = 0,
-        Square.UI.Text? sourceNode = null, int sourceOffset = 0, int[]? sourceCharOffsets = null, int sourceLength = -1)
+        Square.UI.Text? sourceNode = null, int sourceOffset = 0, int[]? sourceCharOffsets = null, int sourceLength = -1,
+        Square.Rendering.InlineTextLine? inlineLine = null)
     {
         if (string.IsNullOrEmpty(text)) return;
         var font = ResolveFont(element, defaultSize);
@@ -181,6 +189,7 @@ internal static class ControlDrawing
         var whiteSpace = ResolveWhiteSpace(element);
         var layout = new TextLayout(text, font)
         {
+            InlineLine = inlineLine,
             MaxSize = maxSize ?? new Size(float.MaxValue, float.MaxValue),
             Alignment = ResolveTextAlignment(element),
             Direction = direction ?? ResolveTextDirection(element),

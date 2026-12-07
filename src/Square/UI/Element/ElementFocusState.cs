@@ -29,6 +29,9 @@ internal interface IFocusableElement
 /// </summary>
 internal sealed class ElementFocusState
 {
+    private static long _revision;
+    internal static long Revision => Volatile.Read(ref _revision);
+
     private bool _isFocused;
     private bool _isFocusing;
     private bool _isUnfocusing;
@@ -54,6 +57,7 @@ internal sealed class ElementFocusState
         {
             beforeFocus?.Invoke();
             _isFocused = true;
+            Interlocked.Increment(ref _revision);
             owner.SetState(ElementState.Focus, true);
             owner.SetState(ElementState.FocusVisible, focusVisible);
             owner.DispatchEvent(StandardEvents.CreateFocus());
@@ -78,6 +82,7 @@ internal sealed class ElementFocusState
             beforeUnfocus?.Invoke();
             if (!_isFocused) return;
             _isFocused = false;
+            Interlocked.Increment(ref _revision);
             owner.SetState(ElementState.Focus, false);
             owner.SetState(ElementState.FocusVisible, false);
             owner.DispatchEvent(StandardEvents.CreateBlur());
@@ -92,6 +97,7 @@ internal sealed class ElementFocusState
     /// <summary>元素从文档分离时复位焦点状态与事务守卫。</summary>
     public void Reset(Element owner)
     {
+        if (_isFocused) Interlocked.Increment(ref _revision);
         _isFocused = false;
         owner.SetState(ElementState.Focus, false);
         owner.SetState(ElementState.FocusVisible, false);

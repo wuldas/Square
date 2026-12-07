@@ -89,10 +89,17 @@ public sealed class DisplayTree
     private bool SynchronizeChildren(DisplayNode parent, Element element)
     {
         var changed = false;
-        if (!element.IsCssDisplayed())
+        if ((element.Children.Count == 0 && element.VisualSidecars.Count == 0) || !element.IsCssDisplayed())
         {
             changed = parent.Children.Count > 0;
             parent.Children.Clear();
+            return changed;
+        }
+
+        if (ChildrenMatchDocumentOrder(parent, element))
+        {
+            foreach (var child in parent.Children)
+                changed |= SynchronizeChildren(child, child.Element!);
             return changed;
         }
 
@@ -153,6 +160,21 @@ public sealed class DisplayTree
         parent.Children.Clear();
         parent.Children.AddRange(synchronized);
         return changed;
+    }
+
+    private static bool ChildrenMatchDocumentOrder(DisplayNode parent, Element element)
+    {
+        if (element.VisualSidecars.Count != 0 || parent.Children.Count != element.Children.Count) return false;
+        var index = 0;
+        var previousZ = int.MinValue;
+        foreach (var child in element.Children)
+        {
+            var z = child.ZIndex;
+            if (!ReferenceEquals(parent.Children[index++].Element, child) || !child.IsVisible ||
+                child.Style.IsDisplayNone || z < previousZ) return false;
+            previousZ = z;
+        }
+        return true;
     }
 
     /// <summary>将指定矩形加入脏区队列（client 屏幕空间）。</summary>
@@ -218,7 +240,7 @@ public sealed class DisplayTree
 
         if (!element.IsCssDisplayed())
         {
-            node.FinishPrepare(parentMatrix, _fixedRootSet);
+            node.ResetPreparedState(parentMatrix);
             node.MarkPrepared(_frameStamp, parentMatrix);
             return false;
         }
@@ -577,64 +599,37 @@ public sealed class DisplayTree
     /// 渲染显示树。<paramref name="dirtyClip"/> 为 client 屏幕空间裁剪区；仅重放与之相交的节点。
     /// 本方法不修改 damage/提交状态。
     /// </summary>
-    public void Render(IRenderContext ctx, Rect? dirtyClip)
-    {
-        if (dirtyClip is { IsEmpty: true })
-            return;
-        RenderRegion(ctx, dirtyClip);
-    }
+    public void Render(IRenderContext ctx, Rect? dirtyClip) => RenderRegion(ctx, dirtyClip);
 
     /// <summary>分别裁剪并渲染多个脏区，避免绘制它们之间未变化的区域。</summary>
     public void Render(IRenderContext ctx, IReadOnlyList<Rect> dirtyClips)
     {
         foreach (var dirtyClip in dirtyClips)
-        {
-            if (!dirtyClip.IsEmpty)
-                RenderRegion(ctx, dirtyClip);
-        }
+            RenderRegion(ctx, dirtyClip);
     }
 
-    private void RenderRegion(IRenderContext ctx, Rect? dirtyClip)
+    internal void RenderRegion(IRenderContext ctx, Rect? dirtyClip, Action<IRenderContext>? paintSelection = null,
+        IPopupElement? selectionPopup = null)
     {
-        if (dirtyClip is { } clip)
-        {
-            ctx.PushClip(clip);
-            RenderNormal(ctx, clip);
-            RenderFixed(ctx, clip);
-            RenderPopups(ctx, clip);
-            ctx.PopClip();
-        }
-        else
-        {
-            RenderNormal(ctx, dirtyClip);
-            RenderFixed(ctx, dirtyClip);
-            RenderPopups(ctx, dirtyClip);
-        }
-    }
+        if (dirtyClip is { IsEmpty: true }) return;
+        if (dirtyClip is { } region) ctx.PushClip(region);
 
-    private void RenderNormal(IRenderContext ctx, Rect? dirtyClip)
-    {
         if (!_fixedRootSet.Contains(_root))
             _root.RenderPrepared(ctx, dirtyClip, _fixedRootSet, Matrix3x2.Identity, _frameStamp);
-    }
-
-    private void RenderFixed(IRenderContext ctx, Rect? dirtyClip)
-    {
         foreach (var root in _fixedRoots)
             root.RenderPrepared(ctx, dirtyClip, _fixedRootSet, Matrix3x2.Identity, _frameStamp);
-    }
 
-    private void RenderPopups(IRenderContext ctx, Rect? dirtyClip)
-    {
+        // Paint a selection immediately above its own content and below higher popups.
+        if (selectionPopup == null) paintSelection?.Invoke(ctx);
         foreach (var popup in _popups)
         {
-            if (!popup.IsPopupOpen) continue;
-            if (popup is Element { IsVisible: false } ||
-                popup is Element hidden && (!hidden.IsCssDisplayed() || hidden.IsCssVisibilityHidden())) continue;
+            if (!IsVisibleOpenPopup(popup)) continue;
             var visualBounds = popup is Element element ? DisplayNode.GetPopupVisualBounds(element) : popup.PopupBounds;
             if (dirtyClip is { } clip && !visualBounds.IntersectsWith(clip)) continue;
             popup.PaintPopup(ctx);
+            if (ReferenceEquals(popup, selectionPopup)) paintSelection?.Invoke(ctx);
         }
+        if (dirtyClip.HasValue) ctx.PopClip();
     }
 
     /// <summary>对所有打开的弹出层进行命中测试。</summary>
@@ -656,14 +651,15 @@ public sealed class DisplayTree
     {
         for (var i = _fixedRoots.Count - 1; i >= 0; i--)
         {
-            var hit = HitTestLayer(_fixedRoots[i], point, allowFixedRoot: true);
+            var hit = HitTestLayer(_fixedRoots[i], point, HitTestMode.Content, out _);
             if (hit != null) return hit;
         }
         return null;
     }
 
     /// <summary>对普通文档层进行命中测试，不包含固定层和顶层弹出层。</summary>
-    public Element? HitTestRoot(Point point) => HitTestLayer(_root, point, allowFixedRoot: false);
+    public Element? HitTestRoot(Point point) => _fixedRootSet.Contains(_root) ? null :
+        HitTestLayer(_root, point, HitTestMode.Content, out _);
 
     /// <summary>命中 UA scrollbar chrome；滚动条不作为文档树节点返回。</summary>
     public Element? HitTestScrollbar(Point point)
@@ -674,20 +670,29 @@ public sealed class DisplayTree
 
     private Element? HitTestScrollbar(Point point, bool includeOwnedChrome)
     {
+        var hit = HitTest(point, includeOwnedChrome, out var onScrollbar);
+        return onScrollbar ? hit : null;
+    }
+
+    internal Element? HitTest(Point point, bool includeOwnedChrome, out bool onScrollbar)
+    {
+        onScrollbar = false;
         for (var i = _popups.Count - 1; i >= 0; i--)
         {
             var popup = _popups[i];
-            if (!IsVisibleOpenPopup(popup) || popup.HitTestPopup(point) == null) continue;
-            return HitTestPopupScrollbar(popup, point, includeOwnedChrome: includeOwnedChrome);
+            if (!IsVisibleOpenPopup(popup) || popup.HitTestPopup(point) is not { } content) continue;
+            var scrollbar = HitTestPopupScrollbar(popup, point, includeOwnedChrome);
+            onScrollbar = scrollbar != null;
+            return scrollbar ?? content;
         }
+        var mode = includeOwnedChrome ? HitTestMode.IncludeOwnedScrollbars : HitTestMode.Scrollbars;
         for (var i = _fixedRoots.Count - 1; i >= 0; i--)
         {
-            var root = _fixedRoots[i];
-            var scrollbar = HitTestScrollbarLayer(root, point, allowFixedRoot: true, includeOwnedChrome: includeOwnedChrome);
-            if (scrollbar != null) return scrollbar;
-            if (HitTestLayer(root, point, allowFixedRoot: true) != null) return null;
+            var hit = HitTestLayer(_fixedRoots[i], point, mode, out onScrollbar);
+            if (hit != null) return hit;
         }
-        return HitTestScrollbarLayer(_root, point, allowFixedRoot: false, includeOwnedChrome: includeOwnedChrome);
+        if (_fixedRootSet.Contains(_root)) return null;
+        return HitTestLayer(_root, point, mode, out onScrollbar);
     }
 
     private static Element? HitTestPopupScrollbar(IPopupElement popup, Point point, bool includeOwnedChrome)
@@ -734,12 +739,15 @@ public sealed class DisplayTree
         return null;
     }
 
-    private static bool IsScrollbarHit(Element element, Point point, bool includeOwnedChrome)
+    private static bool IsScrollbarHit(Element element, Point point, bool includeOwnedChrome) =>
+        IsScrollbarHit(element, point, includeOwnedChrome, element.IsCssVisibilityHidden());
+
+    private static bool IsScrollbarHit(Element element, Point point, bool includeOwnedChrome, bool visibilityHidden)
     {
-        if (element.IsCssVisibilityHidden()) return false;
+        if (visibilityHidden) return false;
         if (element is ITextEditor { OwnsScrollbarChrome: true } editor)
             return includeOwnedChrome && editor.GetScrollbarPartAt(point) != ScrollbarPart.None;
-        return element.GetScrollbarMetrics().HitTest(point) != ScrollbarPart.None;
+        return element.HasScrollbarGutterPotential && element.GetScrollbarMetrics().HitTest(point) != ScrollbarPart.None;
     }
 
     private static bool IsVisibleOpenPopup(IPopupElement popup) =>
@@ -747,52 +755,46 @@ public sealed class DisplayTree
         popup is not Element { IsVisible: false } &&
         (popup is not Element element || element.IsCssDisplayed() && !element.IsCssVisibilityHidden());
 
-    private Element? HitTestScrollbarLayer(
-        DisplayNode node, Point point, bool allowFixedRoot, bool includeOwnedChrome)
+    private enum HitTestMode { Content, Scrollbars, IncludeOwnedScrollbars }
+
+    private Element? HitTestLayer(DisplayNode root, Point point, HitTestMode mode, out bool onScrollbar)
     {
-        if (!allowFixedRoot && _fixedRootSet.Contains(node) || node.Element == null ||
-            !node.Element.IsVisible || !node.Element.IsCssDisplayed() ||
-            node.Element is IPopupElement { IsLayoutOverlay: true }) return null;
-
-        var element = node.Element;
-        if (IsScrollbarHit(element, point, includeOwnedChrome))
-            return element;
-
-        if (!element.ChildClipContains(point)) return null;
-        var childPoint = element.MapsScrollOffsetForChildren()
-            ? new Point(point.X + element.ScrollLeft, point.Y + element.ScrollTop)
-            : point;
-        for (var i = node.Children.Count - 1; i >= 0; i--)
-        {
-            var child = node.Children[i];
-            var scrollbar = HitTestScrollbarLayer(child, childPoint, allowFixedRoot: false, includeOwnedChrome: includeOwnedChrome);
-            if (scrollbar != null) return scrollbar;
-            if (HitTestLayer(child, childPoint, allowFixedRoot: false) != null) return null;
-        }
-        return null;
+        onScrollbar = false;
+        if (root.Element is not { } element || !element.IsCssDisplayed()) return null;
+        var parent = element.Parent ?? element.VisualParent;
+        return HitTestNode(root, point, mode, parent?.IsCssVisibilityHidden() == true, out onScrollbar);
     }
 
-    private Element? HitTestLayer(DisplayNode node, Point point, bool allowFixedRoot)
+    private Element? HitTestNode(DisplayNode node, Point point, HitTestMode mode, bool visibilityHidden, out bool onScrollbar)
     {
-        if (!allowFixedRoot && _fixedRootSet.Contains(node) || node.Element == null || !node.Element.IsVisible ||
-            !node.Element.IsCssDisplayed() || node.Element is IPopupElement { IsLayoutOverlay: true }) return null;
-
+        onScrollbar = false;
         var element = node.Element;
-        var inside = element.Geometry.Contains(point);
-        if (!element.ChildClipContains(point))
-            return inside && !element.IsCssVisibilityHidden() && element is not MenuSeparator ? element : null;
+        if (element == null || !element.IsVisible || element.Style.IsDisplayNone ||
+            element is IPopupElement { IsLayoutOverlay: true }) return null;
 
-        var childPoint = element.MapsScrollOffsetForChildren()
-            ? new Point(point.X + element.ScrollLeft, point.Y + element.ScrollTop)
-            : point;
-        for (var i = node.Children.Count - 1; i >= 0; i--)
+        if (element.DeclaresSelfVisibility(out var hidden)) visibilityHidden = hidden;
+        if (mode != HitTestMode.Content && IsScrollbarHit(element, point,
+                mode == HitTestMode.IncludeOwnedScrollbars, visibilityHidden))
         {
-            var hit = HitTestLayer(node.Children[i], childPoint, allowFixedRoot: false);
-            if (hit != null) return hit;
+            onScrollbar = true;
+            return element;
         }
 
-        if (!inside || element.IsCssVisibilityHidden()) return null;
-        return element is MenuSeparator ? null : element;
+        // A content hit occludes scrollbars behind it. Return both results from the same walk.
+        if (node.Children.Count != 0 && element.ChildClipContains(point))
+        {
+            var childPoint = element.MapsScrollOffsetForChildren()
+                ? new Point(point.X + element.ScrollLeft, point.Y + element.ScrollTop)
+                : point;
+            for (var i = node.Children.Count - 1; i >= 0; i--)
+            {
+                var child = node.Children[i];
+                if (_fixedRootSet.Contains(child)) continue;
+                var hit = HitTestNode(child, childPoint, mode, visibilityHidden, out onScrollbar);
+                if (hit != null) return hit;
+            }
+        }
+        return !visibilityHidden && element is not MenuSeparator && element.Geometry.Contains(point) ? element : null;
     }
 
     /// <summary>将指针移动事件分发至相关弹出层，返回是否有状态变化。</summary>
@@ -878,6 +880,23 @@ public sealed class DisplayTree
         // built directly against the source node and its UTF-16 offsets.
         var sourceNode = command.Text.SourceNode;
         var sourceIdentity = sourceNode != null;
+        var inlineLine = command.Text.InlineLine;
+        var contentBox = inlineLine != null && sourceNode != null && element.Style.Get("display") == "inline-block"
+            ? LayoutEngine.ResolveContentRect(element) : (Rect?)null;
+
+        Rect SelectionBounds(Rect advance, Rect inkAndAdvance)
+        {
+            if (inlineLine == null) return inkAndAdvance;
+            var band = inlineLine.SelectionBand(inkAndAdvance);
+            if (contentBox is not { } content) return band;
+            // Include the inline box's padding at its text edges. Interior selections still end at the caret.
+            var left = Math.Abs(advance.Left - content.Left) < 0.01f
+                ? Math.Min(band.Left, element.Geometry.Left) : band.Left;
+            var right = Math.Abs(advance.Right - content.Right) < 0.01f
+                ? Math.Max(band.Right, element.Geometry.Right) : band.Right;
+            return new Rect(left, band.Y, right - left, band.Height);
+        }
+
         if (command.Text.TryGetAuthoritativeSnapshot(out var authoritative))
         {
             var authoritativeCharacters = authoritative.Lines
@@ -885,18 +904,16 @@ public sealed class DisplayTree
                 .Select(cluster =>
                 {
                     var bounds = cluster.Bounds.Offset(command.Origin.X, command.Origin.Y);
-                    var glyph = TextMetrics.GetGlyphMetrics(command.Text.Font, cluster.Rune).InkBounds;
-                    var ink = new Rect(
-                        bounds.X + glyph.X,
-                        bounds.Y + TextMetrics.GetBaselineOffset(command.Text.Font, cluster.Bounds.Height) + glyph.Y,
-                        glyph.Width,
-                        glyph.Height);
+                    var ink = cluster.InkBounds is { } shaped
+                        ? shaped.Offset(command.Origin.X, command.Origin.Y)
+                        : TextMetrics.GetGlyphBoundsInLine(command.Text.Font, cluster.Rune, bounds.Height)
+                            .Offset(bounds.X, bounds.Y);
                     var selection = ink.IsEmpty ? bounds : Rect.Union(bounds, ink);
                     return new TextCharacterFragment(
                         cluster.StartOffset,
                         cluster.EndOffset,
                         bounds,
-                        selection)
+                        SelectionBounds(bounds, selection))
                     {
                         Direction = cluster.Direction
                     };
@@ -951,7 +968,8 @@ public sealed class DisplayTree
                     selectionTop,
                     selectionRight - selectionLeft,
                     selectionBottom - selectionTop);
-                characters.Add(new TextCharacterFragment(startOffset, endOffset, bounds, selectionBounds)
+                characters.Add(new TextCharacterFragment(startOffset, endOffset, bounds,
+                    SelectionBounds(bounds, selectionBounds))
                 {
                     Direction = visualRune.Direction
                 });

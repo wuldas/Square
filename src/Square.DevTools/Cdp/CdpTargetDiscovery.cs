@@ -20,7 +20,7 @@ internal static class CdpTargetDiscovery
     /// </summary>
     internal static readonly string[] DomainNames =
     [
-        "DOM", "Runtime", "Page", "Target", "CSS", "Overlay",
+        "DOM", "Runtime", "Page", "Input", "Target", "CSS", "Overlay",
         "Inspector", "Console", "Log", "Network", "Schema",
     ];
 
@@ -42,7 +42,7 @@ internal static class CdpTargetDiscovery
     }
 
     /// <summary>
-    /// Writes the complete "domains" property array (the eleven implemented domains, each
+    /// Writes the complete "domains" property array (the implemented domains, each
     /// with version 1.3) into the caller's current object. Consumed by Schema.getDomains.
     /// </summary>
     internal static void WriteDomains(Utf8JsonWriter writer)
@@ -71,11 +71,11 @@ internal static class CdpTargetDiscovery
             writer.WriteEndObject();
             writer.WritePropertyName("domains");
             writer.WriteStartArray();
-            // Order mirrors DomainNames (DOM Runtime Page Target CSS Overlay Inspector
-            // Console Log Network Schema).
+            // Order mirrors DomainNames.
             WriteDomDomain(writer);
             WriteRuntimeDomain(writer);
             WritePageDomain(writer);
+            WriteInputDomain(writer);
             WriteTargetDomain(writer);
             WriteCssDomain(writer);
             WriteOverlayDomain(writer);
@@ -202,7 +202,7 @@ internal static class CdpTargetDiscovery
             {
                 WriteInteger(writer, "backendNodeId", "Backend id of the hit element.", optional: true);
                 WriteInteger(writer, "nodeId",
-                    "Frontend id of the hit element; 0 when it has not been published yet.",
+                    "Frontend id of the hit element. After getDocument, missing ancestors are published before the response.",
                     optional: true);
                 WriteString(writer, "frameId", "The target id.", optional: true);
             });
@@ -410,8 +410,8 @@ internal static class CdpTargetDiscovery
         writer.WriteEndArray();
         writer.WritePropertyName("commands");
         writer.WriteStartArray();
-        WriteCommand(writer, "enable", "Acknowledged; the Page domain produces no events.");
-        WriteCommand(writer, "disable", "Acknowledged without effect.");
+        WriteCommand(writer, "enable", "Enables the Page domain.");
+        WriteCommand(writer, "disable", "Stops this session's screencast.");
         WriteCommandWith(writer, "getFrameTree",
             "Returns the single frame with no child frames.",
             returns: static writer => WriteObject(writer, "frameTree", null, static writer =>
@@ -439,19 +439,66 @@ internal static class CdpTargetDiscovery
                 WriteRef(writer, "layoutViewport", "LayoutViewport");
                 WriteRef(writer, "visualViewport", "VisualViewport");
                 WriteRef(writer, "contentSize", "Rect");
+                WriteRef(writer, "cssLayoutViewport", "LayoutViewport");
+                WriteRef(writer, "cssVisualViewport", "VisualViewport");
+                WriteRef(writer, "cssContentSize", "Rect");
             });
         WriteCommandWith(writer, "captureScreenshot",
             "Captures the current renderer frame.",
             returns: static writer => WriteString(writer, "data",
                 "Base64-encoded PNG of the current frame."));
-        WriteCommand(writer, "startScreencast",
-            "Acknowledged without effect; no screencast frames are produced. Use " +
-            "Page.captureScreenshot for on-demand frames.");
-        WriteCommand(writer, "stopScreencast", "Acknowledged without effect.");
+        WriteCommandWith(writer, "startScreencast", "Streams the presented client area at up to 15 fps.", parameters: static w =>
+        {
+            WriteEnum(w, "format", ["png", "jpeg"], optional: true);
+            WriteInteger(w, "quality", "JPEG quality (0–100).", optional: true);
+            WriteInteger(w, "maxWidth", optional: true);
+            WriteInteger(w, "maxHeight", optional: true);
+            WriteInteger(w, "everyNthFrame", optional: true);
+        });
+        WriteCommandWith(writer, "screencastFrameAck", "Acknowledges a frame.", parameters: static w => WriteInteger(w, "sessionId"));
+        WriteCommand(writer, "stopScreencast", "Stops this session's stream.");
         WriteCommandWith(writer, "addScriptToEvaluateOnNewDocument",
             "Scripts are not evaluated; Square has no script engine.",
             returns: static writer => WriteString(writer, "identifier",
                 "Always \"square-noop\"."));
+        writer.WriteEndArray();
+        writer.WriteStartArray("events");
+        WriteEventWith(writer, "screencastVisibilityChanged", static w => WriteBoolean(w, "visible"));
+        WriteEventWith(writer, "screencastFrame", static w =>
+        {
+            WriteString(w, "data", "Base64-encoded image.");
+            WriteInteger(w, "sessionId");
+            WriteObject(w, "metadata", "Client geometry in logical pixels.", static m =>
+            {
+                foreach (var field in new[] { "offsetTop", "pageScaleFactor", "deviceWidth", "deviceHeight", "scrollOffsetX", "scrollOffsetY" }) WriteNumber(m, field);
+            });
+        });
+        writer.WriteEndArray();
+        writer.WriteEndObject();
+    }
+
+    private static void WriteInputDomain(Utf8JsonWriter writer)
+    {
+        writer.WriteStartObject();
+        writer.WriteString("domain", "Input");
+        writer.WriteString("version", "1.3");
+        writer.WriteStartArray("commands");
+        WriteCommandWith(writer, "dispatchMouseEvent", "Requires AllowChromeInput.", parameters: static w =>
+        {
+            WriteEnum(w, "type", ["mousePressed", "mouseReleased", "mouseMoved", "mouseWheel"]);
+            WriteNumber(w, "x"); WriteNumber(w, "y");
+            WriteEnum(w, "button", ["none", "left", "middle", "right"], optional: true);
+            WriteInteger(w, "modifiers", optional: true);
+            WriteNumber(w, "deltaX", optional: true); WriteNumber(w, "deltaY", optional: true);
+        });
+        WriteCommandWith(writer, "dispatchKeyEvent", "Requires AllowChromeInput.", parameters: static w =>
+        {
+            WriteEnum(w, "type", ["keyDown", "rawKeyDown", "char", "keyUp"]);
+            WriteString(w, "key", optional: true); WriteString(w, "text", optional: true);
+            WriteInteger(w, "windowsVirtualKeyCode", optional: true); WriteInteger(w, "modifiers", optional: true);
+            WriteBoolean(w, "autoRepeat", optional: true);
+        });
+        WriteCommandWith(writer, "insertText", "Commits text to the focused editor. Requires AllowChromeInput.", parameters: static w => WriteString(w, "text"));
         writer.WriteEndArray();
         writer.WriteEndObject();
     }

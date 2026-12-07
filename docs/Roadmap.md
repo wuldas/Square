@@ -109,6 +109,7 @@ M2 与架构重建完成后，以下能力作为增量落地，未归入既有 M
 - **模板与文本兼容性修复**：SQV 条件链允许分支间的 ASCII 缩进空白与注释，注释词法跳过正确维护位置；静态与动态字符串 class 合并并在动态更新时保留静态部分；内建 `loaded` 事件接通元素加载生命周期；模板和文字排版保留全角空格、NBSP 等 Unicode 排版空格。
 - **DOM `Range` 与 `TextFragment`**：`Square.UI.Range` 提供最小 DOM Range 文本选择模型（`SetStart` / `SetEnd` / `SelectNodeContents` / `Collapse` / 边界点比较）；`Square.Rendering.TextFragment` 提供字符级命中测试（`HitTestOffset`），为富文本编辑与选择奠定基础。
 - **Software Renderer 性能优化**：`RenderContext` 缓存位图像素指针与尺寸、裁剪区域缓存（避免栈查找）、批量 BGRA 填充；`LayoutEngine` 与 `StyleAccessor` 同步优化。
+- Win32 Software 支持通过 `AppWindow.SoftwareDoubleBufferingEnabled` 为每个窗口选择双缓冲或直接呈现。参见 [Win32 帧调度](Rendering.md#94-win32-帧调度)。
 - **`DesktopApplication.RenderingMode`**：新增 `RenderMode` 枚举（`FullFrame` / `Auto` / `DirtyRegion`），控制每帧重绘策略，可通过 `--render-mode` 参数或 `SQUARE_RENDER_MODE` 环境变量配置。
 - **全平台按需节能**：默认开启 `AppWindow.PowerSavingEnabled`；Win32 单次定时器、X11 poll/eventfd、macOS AppKit 原生事件等待消除空闲帧轮询；Android 延迟 Choreographer、Godot 会话截止时间统一接入 `ApplicationSession.NextFrameDelay`。Dispatcher/Reconciler 可唤醒空闲宿主，内置编辑器上报光标截止时间，桌面最小化保留任务处理并停止绘制。服务器 Web 保留请求驱动模式；浏览器 WASM 由 DOM 事件或显式 Refresh 驱动。实现与验证边界见 [Power-Saving.md](Power-Saving.md)。
 - **多目标渲染与宿主路线**：将后续 WinUI XAML、HTML DOM、Android UI、SVG、PDF、Godot 等目标拆分为 `Platform Host`、`Drawing Backend`、`Native UI Adapter`、`Exporter` 四类能力。完整计划见 `docs/Rendering-Targets.md`。
@@ -140,6 +141,7 @@ M2 与架构重建已完成，`.sqv` 前端、扩展模块、截图、PNG、文�
 - M6 Android：已落地非 MAUI、Canvas-first、Software-first、外部事件循环 `ApplicationSession`、统一 `PointerInput`、Activity/View host、触摸滚动、剪贴板、组合 IME、Android 原生字体回退、虚拟 accessibility tree、AndroidCanvas/AndroidSkia/Vulkan surface、独立 `Square.Android.slnx` 与 CI；x86_64 emulator 的全部非 arm64 门禁已完成，arm64 真机验证待补，实施与验收见 [Android-Platform-TODO.md](Android-Platform-TODO.md)
 - M6 WebAssembly：语义 DOM 宿主、共享页面会话和复用模板的样例已实现；继续验证浏览器矩阵、异步刷新体验及显式 WASM AOT，当前不以桌面 Canvas/NativeAOT 验收替代浏览器验证
 - M9 多目标输出：WinUI host + Software bitmap、SVG exporter、NativeUiNode 原型、Godot 嵌入宿主（见 `docs/Rendering-Targets.md`）
+- M7 桌面 Skia、Software、Vulkan、Direct2D、Godot 和 AndroidCanvas 共用 HarfBuzz 整形、字形簇断行、命中测试与选区逻辑。平台字体回退、完整 ICU 双向控制符和词典断行仍待统一。[字体与排版](Text.md#52-多行m1-基础)
 - M7 标准 RichTextBox/WYSIWYG：富文本 document model、per-range style、selection/run 映射；折叠选区已支持活动样式、相邻 run 样式继承及基础加粗/下划线/斜体操作，RichText 选区已映射到文档 DOM `Range`；BiDi 与复杂文本 shaping 仍待完成
 - **常用控件补齐**：在现有 10 个第一阶段控件与 M3 扩展控件之外，按真实客户端反馈排期以下缺口：`Slider`（水平/垂直、键盘步进、拖动值提交、`change`/`input` 语义，复用指针捕获）、`ProgressBar`（确定/不确定、CSS 主题状态）、`Toast`（固定层 + 自动消失 + 队列，复用 `position: fixed` 视口布局）、`FileDialog`（Win32 `IFileOpenDialog`/macOS `NSOpenPanel`/X11 门户的安全封装，失败时回退自绘浏览）。同时补齐 `Menu`/`Dropdown` 的溢出定位（基于 fixed 视口约束）。实现遵循“先复用现有控件与 CSS 状态”的原则，不引入新的布局容器。
 - **CSS 子集文档**：`docs/CSS-Support.md` 增加常用属性速查、未支持清单和布局配方（剩余高度滚动区、固定头尾、模态遮罩、空元素占位），减少“写法在浏览器正常、在 Square 静默无效”的落差。
@@ -150,8 +152,10 @@ M2 与架构重建已完成，`.sqv` 前端、扩展模块、截图、PNG、文�
 
 ## 9. M5 跨平台桌面进度
 
+[~] Linux / Wayland 宿主可通过 `SquareTargetPlatform=Wayland` 选择。已接入 SDL2 原生 Wayland 顶层窗口、鼠标/键盘/滚轮、文本提交、剪贴板、DPI 缩放、Software / Skia 位图呈现和 Vulkan Wayland surface。原生子窗口及 IME 预编辑尚待支持。
+
 [~] Linux / X11 平台宿主：窗口、消息循环、鼠标/键盘/滚轮、剪贴板（CLIPBOARD + PRIMARY 中键粘贴）、XIM/XIC 文本输入、Software Renderer 通过 `XPutImage` 上屏、原生 Vulkan surface/swapchain/present、构建层 `PLATFORM_X11` 裁剪与交叉发布、Xft/物理 DPI fallback、可选 XRandR 刷新率调度 ✓ / 完整 IME preedit 与候选窗定位、多显示器动态 DPI 待完善
-[~] 跨平台字形栅格化：Windows 走 GDI `GetGlyphOutline` ✓ / Linux 与 macOS 走 StbTrueTypeSharp（纯 C#，无 native 依赖）✓ / 字体回退按脚本（CJK/日/韩）映射到 Noto/Source Han ✓ / Fontconfig 集成待实现
+[~] 跨平台字形栅格化已统一使用 HarfBuzz 和 C# 灰度覆盖率。静态 TrueType 支持 C# 网格拟合，可变 TrueType 和 CFF 使用原始轮廓。字体回退按脚本（CJK/日/韩）映射到 Noto/Source Han，Fontconfig 集成待实现。
 [~] macOS 平台宿主：AppKit 窗口、主线程事件泵、鼠标/键盘/滚轮、Software Renderer 上屏、动态尺寸/Retina scale、窗口状态、Unicode 剪贴板与基于 `NSTextView` 的 IME composition/candidate rect 已落地 ✓ / 真实 macOS 交互回归和多显示器动态 DPI 持续验收待完成
 [~] 高 DPI / 高刷新率打磨：X11 逻辑/物理坐标和 fractional DPI、刷新率 deadline 调度 ✓ / per-monitor DPI、呈现反馈与热插拔验收待完善
 

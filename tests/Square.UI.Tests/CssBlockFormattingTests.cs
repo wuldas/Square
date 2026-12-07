@@ -9,6 +9,40 @@ namespace Square.UI.Tests;
 public class CssBlockFormattingTests
 {
     [Fact]
+    public void NarrowInlineWordUsesOneSetOfClusterAdvancesAcrossItsFragments()
+    {
+        var counter = new CountingTextProvider(new Square.Backends.RenderBackendFactory().TextLayoutProvider);
+        using var scope = TextLayoutProviderContext.Push(counter);
+        var root = new View();
+        root.Style.Set("display", "block");
+        var word = new Square.Controls.Text { TextContent = new string('a', 1024) };
+        word.Style.Set("display", "inline");
+        root.Children.Add(word);
+        Layout(root, 80, 140);
+
+        Assert.True(ElementLayoutStore.TryGet(word, out var layout));
+        var fragments = Assert.IsAssignableFrom<IReadOnlyList<TextLayoutFragment>>(layout.CssTextFragments);
+        Assert.True(fragments.Count > 20);
+        Assert.Equal(word.TextContent, string.Concat(fragments.Select(fragment => fragment.Text)));
+        Assert.InRange(counter.RequestedCharacters, 1024, 1024 * 12);
+    }
+
+    private sealed class CountingTextProvider(ITextLayoutProvider inner) : ITextLayoutProvider
+    {
+        public int RequestedCharacters { get; private set; }
+
+        public bool TryCreateLayout(TextLayout layout, out ITextLayoutSnapshot? snapshot)
+        {
+            RequestedCharacters += layout.Text.Length;
+            return inner.TryCreateLayout(layout, out snapshot);
+        }
+
+        public bool TryGetFontMetrics(Font font, out FontMetrics metrics) => inner.TryGetFontMetrics(font, out metrics);
+        public bool TryGetGlyphMetrics(Font font, System.Text.Rune rune, out GlyphMetrics metrics) =>
+            inner.TryGetGlyphMetrics(font, rune, out metrics);
+    }
+
+    [Fact]
     public void ContentBoxWidthAndAutoMarginsCenterBlock()
     {
         var root = new View();
@@ -25,6 +59,44 @@ public class CssBlockFormattingTests
         Layout(root, 300, 100);
 
         Assert.Equal(new Rect(90, 0, 120, 40), child.Geometry);
+    }
+
+    [Fact]
+    public void RepeatedBlockLayoutUsesCurrentStyleFontAndSizeBases()
+    {
+        var layout = new LayoutEngine();
+        var root = new View();
+        root.Style.CssText = "display:block; font-size:10px";
+        var parent = new View();
+        parent.Style.CssText = "display:block; width:200px; font-size:12px";
+        var child = new View();
+        child.Style.CssText = "display:block; width:50%; height:2em; padding-left:1rem; padding-top:1vh; margin-left:5vw";
+        root.Children.Add(parent);
+        parent.Children.Add(child);
+
+        void Check(Size viewport, Rect expected)
+        {
+            layout.MeasureAndArrange(root, viewport);
+            Assert.Equal(expected, child.Geometry);
+        }
+
+        var size = new Size(400, 100);
+        Check(size, new Rect(20, 0, 110, 25));
+        Check(size, new Rect(20, 0, 110, 25));
+        parent.Style.Set("width", "160px");
+        Check(size, new Rect(20, 0, 90, 25));
+        parent.Style.Set("font-size", "16px");
+        Check(size, new Rect(20, 0, 90, 33));
+        root.Style.Set("font-size", "20px");
+        Check(size, new Rect(20, 0, 100, 33));
+        size = new Size(600, 200);
+        Check(size, new Rect(30, 0, 100, 34));
+        child.Style.Set("width", "var(--box-width, 30px)");
+        Check(size, new Rect(30, 0, 50, 34));
+        child.Style.Set("--box-width", "40px");
+        Check(size, new Rect(30, 0, 60, 34));
+        child.Style.Remove("--box-width");
+        Check(size, new Rect(30, 0, 50, 34));
     }
 
     [Fact]

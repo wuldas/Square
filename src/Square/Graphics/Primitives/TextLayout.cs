@@ -56,6 +56,7 @@ public sealed class TextLayout
     /// <summary>行高倍数（相对字号）。</summary>
     public float LineHeight { get; set; } = DefaultLineHeight;
     internal bool UsesNaturalLineHeight { get; set; }
+    internal Square.Rendering.InlineTextLine? InlineLine { get; set; }
     /// <summary>段落基方向；Auto 使用第一个强方向字符。</summary>
     public BidiDirection Direction { get; set; } = BidiDirection.Auto;
     /// <summary>CSS <c>unicode-bidi</c> 的基础子集。</summary>
@@ -156,13 +157,29 @@ public sealed class TextLayout
     {
         if (TryGetAuthoritativeSnapshot(out var snapshot))
             return CreateVisualLines(snapshot);
-        var lines = TextWrapping.Wrap(Text, MaxSize.Width, (_, rune) => MeasureRuneAdvance(rune, Font),
-            CreateWrappingOptions());
+        return GetPortableVisualLines();
+    }
+
+    internal IReadOnlyList<TextVisualLine> GetPortableVisualLines()
+    {
+        if (Text.Length == 0) return [];
+        var options = CreateWrappingOptions();
+        var tokens = TextWrapping.CreateTokens(Text, options, (_, rune) => MeasureRuneAdvance(rune, Font));
+        var lines = TextWrapping.WrapTokens(Text, tokens, MaxSize.Width, options);
         var result = new List<TextVisualLine>(lines.Count);
+        var next = 0;
+        var paragraphEnd = -1;
+        var direction = Direction;
         for (var index = 0; index < lines.Count; index++)
         {
             var line = lines[index];
-            result.Add(new TextVisualLine(line, GetVisualRunes(line), GetLineIndent(index)));
+            while (next < tokens.Count && tokens[next].Start < line.StartOffset) next++;
+            var first = next;
+            while (next < tokens.Count && tokens[next].Start < line.EndOffset) next++;
+            if (Direction == BidiDirection.Auto && line.StartOffset > paragraphEnd)
+                direction = GetParagraphDirection(line, out paragraphEnd);
+            var runes = GetVisualRunes(tokens, first, next, direction);
+            result.Add(new TextVisualLine(line, runes, GetLineIndent(index)));
         }
         return result;
     }
@@ -171,7 +188,16 @@ public sealed class TextLayout
     public IEnumerable<TextVisualLine> EnumerateVisualLines() => GetVisualLines();
 
     /// <summary>枚举指定逻辑行中的视觉字符，字符偏移仍指向原始 UTF-16 文本。</summary>
-    public IEnumerable<TextVisualRune> EnumerateVisualRunes(TextLineRange line) => GetVisualRunes(line);
+    public IEnumerable<TextVisualRune> EnumerateVisualRunes(TextLineRange line)
+    {
+        if (TryGetAuthoritativeSnapshot(out var snapshot))
+        {
+            foreach (var shaped in snapshot.Lines)
+                if (shaped.StartOffset == line.StartOffset && shaped.EndOffset == line.EndOffset)
+                    return CreateVisualRunes(shaped);
+        }
+        return GetVisualRunes(line);
+    }
 
     /// <summary>按二维相对坐标命中 UTF-16 偏移。</summary>
     public int HitTestPoint(Point point)
@@ -239,13 +265,14 @@ public sealed class TextLayout
 
         var lineHeight = TextMetrics.GetLineHeight(Font, LineHeight);
         var maxWidth = MaxSize.Width;
-        var lines = TextWrapping.Wrap(Text, maxWidth, (_, rune) => MeasureRuneAdvance(rune, Font),
-            CreateWrappingOptions());
+        var options = CreateWrappingOptions();
+        var tokens = TextWrapping.CreateTokens(Text, options, (_, rune) => MeasureRuneAdvance(rune, Font));
+        var lines = TextWrapping.WrapTokens(Text, tokens, maxWidth, options);
         var widestLine = lines.Count == 0
             ? 0
             : lines.Select((line, index) => line.Width + GetLineIndent(index)).Max();
         var constrainWidth = float.IsFinite(maxWidth) && maxWidth > 0;
-        var wrapped = lines.Count > Text.Count(character => character == '\n') + 1;
+        var wrapped = lines.Count > tokens.Count(token => token.ForceBreak) + 1;
         return new Size(constrainWidth && wrapped ? maxWidth : widestLine, lines.Count * lineHeight);
     }
 
@@ -254,25 +281,25 @@ public sealed class TextLayout
         var result = new List<TextVisualLine>(snapshot.Lines.Count);
         foreach (var line in snapshot.Lines)
         {
-            var runes = new List<TextVisualRune>(line.Clusters.Count);
-            foreach (var cluster in line.Clusters)
-            {
-                if (cluster.StartOffset < 0 || cluster.StartOffset >= Text.Length ||
-                    cluster.EndOffset <= cluster.StartOffset || cluster.EndOffset > Text.Length)
-                    continue;
-                runes.Add(new TextVisualRune(
-                    cluster.Rune,
-                    cluster.StartOffset,
-                    cluster.EndOffset,
-                    cluster.Bounds.Width,
-                    cluster.Direction));
-            }
             result.Add(new TextVisualLine(
                 new TextLineRange(line.StartOffset, line.EndOffset, line.Width),
-                runes,
+                CreateVisualRunes(line),
                 GetLineIndent(result.Count)));
         }
         return result;
+    }
+
+    private IReadOnlyList<TextVisualRune> CreateVisualRunes(TextLayoutLine line)
+    {
+        var runes = new List<TextVisualRune>(line.Clusters.Count);
+        foreach (var cluster in line.Clusters)
+        {
+            if (cluster.StartOffset < 0 || cluster.EndOffset <= cluster.StartOffset || cluster.EndOffset > Text.Length)
+                continue;
+            runes.Add(new TextVisualRune(cluster.Rune, cluster.StartOffset, cluster.EndOffset,
+                cluster.Bounds.Width, cluster.Direction));
+        }
+        return runes;
     }
 
     private IReadOnlyList<TextVisualRune> GetVisualRunes(TextLineRange line)
@@ -281,46 +308,34 @@ public sealed class TextLayout
             throw new ArgumentOutOfRangeException(nameof(line));
         if (line.StartOffset == line.EndOffset) return [];
 
-        var tokens = TextWrapping.CreateTokens(Text, CreateWrappingOptions(), (_, rune) => MeasureRuneAdvance(rune, Font))
-            .Where(token => token.Start >= line.StartOffset && token.End <= line.EndOffset)
-            .ToArray();
-        if (tokens.Length == 0) return [];
+        var tokens = TextWrapping.CreateTokens(Text, CreateWrappingOptions(), (_, rune) => MeasureRuneAdvance(rune, Font));
+        var first = 0;
+        while (first < tokens.Count && tokens[first].Start < line.StartOffset) first++;
+        var end = first;
+        while (end < tokens.Count && tokens[end].End <= line.EndOffset) end++;
+        return GetVisualRunes(tokens, first, end, GetParagraphDirection(line, out _));
+    }
 
-        var logicalRunes = tokens
-            .Select(token => new LogicalRune(token.Rune, token.Start, token.End))
-            .ToArray();
-        var localText = string.Concat(tokens.Select(token => token.Rune.ToString()));
-        var paragraphDirection = GetParagraphDirection(line);
-        var bidi = BidiText.Layout(localText, new BidiTextOptions(paragraphDirection, UnicodeBidi));
-        var visual = new List<TextVisualRune>(logicalRunes.Length);
-        var localOffsets = new int[logicalRunes.Length];
-        var localOffset = 0;
-        for (var index = 0; index < logicalRunes.Length; index++)
+    private IReadOnlyList<TextVisualRune> GetVisualRunes(IReadOnlyList<TextWrapToken> tokens, int first, int end,
+        BidiDirection direction)
+    {
+        if (first == end) return [];
+        var text = new StringBuilder(end - first);
+        var offsets = new int[end - first];
+        for (var i = first; i < end; i++)
         {
-            localOffsets[index] = localOffset;
-            localOffset += logicalRunes[index].Rune.Utf16SequenceLength;
+            offsets[i - first] = text.Length;
+            text.Append(tokens[i].Rune.ToString());
         }
-
+        var bidi = BidiText.Layout(text.ToString(), new BidiTextOptions(direction, UnicodeBidi));
+        var visual = new List<TextVisualRune>(end - first);
+        var runIndex = 0;
         foreach (var localIndex in bidi.VisualToLogical)
         {
-            if ((uint)localIndex >= (uint)logicalRunes.Length) continue;
-            var logical = logicalRunes[localIndex];
-            var tokenOffset = localOffsets[localIndex];
-            var direction = BidiDirection.Ltr;
-            foreach (var run in bidi.VisualRuns)
-            {
-                if (tokenOffset >= run.Start && tokenOffset < run.End)
-                {
-                    direction = run.Direction;
-                    break;
-                }
-            }
-            visual.Add(new TextVisualRune(
-                logical.Rune,
-                logical.StartOffset,
-                logical.EndOffset,
-                MeasureRuneAdvanceForLayout(logical.StartOffset, logical.Rune),
-                direction));
+            var token = tokens[first + localIndex];
+            var run = bidi.VisualRuns[runIndex];
+            if (offsets[localIndex] < run.Start || offsets[localIndex] >= run.End) run = bidi.VisualRuns[++runIndex];
+            visual.Add(new TextVisualRune(token.Rune, token.Start, token.End, token.Advance, run.Direction));
         }
         return visual;
     }
@@ -368,7 +383,7 @@ public sealed class TextLayout
         TextDecorationLines);
 
     private float GetTextAlignmentOffset(float lineWidth) =>
-        !float.IsFinite(MaxSize.Width) || MaxSize.Width <= lineWidth
+        !float.IsFinite(MaxSize.Width) || MaxSize.Width == float.MaxValue || MaxSize.Width <= lineWidth
             ? 0
             : Alignment switch
             {
@@ -377,25 +392,24 @@ public sealed class TextLayout
                 _ => 0
             };
 
-    private float MeasureRuneAdvanceForLayout(int offset, Rune rune)
+    private BidiDirection GetParagraphDirection(TextLineRange line, out int paragraphEnd)
     {
-        var advance = MeasureRuneAdvance(rune, Font);
-        if (rune.Value != '\n') advance += LetterSpacing;
-        if (Rune.IsWhiteSpace(rune)) advance += WordSpacing;
-        return Math.Max(0, advance);
-    }
-
-    private BidiDirection GetParagraphDirection(TextLineRange line)
-    {
+        paragraphEnd = Text.Length;
         if (Direction != BidiDirection.Auto) return Direction;
-
-        var paragraphStart = Text.LastIndexOf('\n', Math.Max(0, line.StartOffset - 1)) + 1;
-        var paragraphEnd = Text.IndexOf('\n', line.EndOffset);
-        if (paragraphEnd < 0) paragraphEnd = Text.Length;
-
-        return BidiText.Layout(
-            Text[paragraphStart..paragraphEnd],
-            new BidiTextOptions(BidiDirection.Auto, UnicodeBidi)).BaseDirection;
+        var start = 0;
+        if (!CollapseNewlines || WhiteSpace is not (TextWhiteSpaceMode.Normal or TextWhiteSpaceMode.Nowrap))
+        {
+            start = Text.AsSpan(0, line.StartOffset).LastIndexOfAny('\r', '\n') + 1;
+            var newline = Text.AsSpan(line.EndOffset).IndexOfAny('\r', '\n');
+            if (newline >= 0) paragraphEnd = line.EndOffset + newline;
+        }
+        foreach (var rune in Text.AsSpan(start, paragraphEnd - start).EnumerateRunes())
+        {
+            var kind = BidiText.Classify(rune);
+            if (kind == BidiCharacterClass.Rtl) return BidiDirection.Rtl;
+            if (kind == BidiCharacterClass.Ltr) break;
+        }
+        return BidiDirection.Ltr;
     }
 
     private static int GetVisualEdgeOffset(TextVisualRune rune, bool leading)
@@ -461,7 +475,6 @@ public sealed class TextLayout
             >= 0x20000 and <= 0x3fffd;
     }
 
-    private readonly record struct LogicalRune(Rune Rune, int StartOffset, int EndOffset);
 }
 
 public readonly record struct TextLineRange(int StartOffset, int EndOffset, float Width);
@@ -499,11 +512,45 @@ public static class TextWrapping
         ArgumentNullException.ThrowIfNull(measureAdvance);
         if (text.Length == 0) return [];
 
+        return WrapTokens(text, CreateTokens(text, options, measureAdvance), maxWidth, options);
+    }
+
+    internal static IReadOnlyList<TextLineRange> WrapTokens(string text, IReadOnlyList<TextWrapToken> tokens,
+        float maxWidth, TextWrappingOptions options)
+    {
+        if (!Ascii.IsValid(text))
+            tokens = GroupGraphemes(text, tokens);
+        return WrapClusters(tokens, maxWidth, options);
+    }
+
+    // Keep the measured advances of all code points, but only break between text elements.
+    // Backends with a shaper supply the actual glyph clusters to WrapClusters instead.
+    internal static IReadOnlyList<TextWrapToken> GroupGraphemes(string text, IReadOnlyList<TextWrapToken> tokens)
+    {
+        var result = new List<TextWrapToken>(tokens.Count);
+        var graphemeEnd = 0;
+        foreach (var token in tokens)
+        {
+            if (token.Start < graphemeEnd && !token.ForceBreak && !result[^1].ForceBreak)
+            {
+                var first = result[^1];
+                result[^1] = first with { End = token.End, Advance = first.Advance + token.Advance };
+                continue;
+            }
+            graphemeEnd = Math.Max(token.End, token.Start + StringInfo.GetNextTextElementLength(text.AsSpan(token.Start)));
+            result.Add(token);
+        }
+        return result;
+    }
+
+    internal static IReadOnlyList<TextLineRange> WrapClusters(IReadOnlyList<TextWrapToken> tokens,
+        float maxWidth, TextWrappingOptions options)
+    {
         var constrainWidth = float.IsFinite(maxWidth) && maxWidth > 0;
         var lines = new List<TextLineRange>();
         var paragraph = new List<TextWrapToken>();
         var paragraphStart = 0;
-        foreach (var token in CreateTokens(text, options, measureAdvance))
+        foreach (var token in tokens)
         {
             if (token.ForceBreak)
             {
@@ -562,15 +609,21 @@ public static class TextWrapping
             }
         }
 
-        var offset = 0;
-        foreach (var sourceRune in text.EnumerateRunes())
+        var collapseNewlines = options.CollapseNewlines && options.WhiteSpace is TextWhiteSpaceMode.Normal or TextWhiteSpaceMode.Nowrap;
+        for (var offset = 0; offset < text.Length;)
         {
             var start = offset;
-            offset += sourceRune.Utf16SequenceLength;
+            Rune.DecodeFromUtf16(text.AsSpan(offset), out var sourceRune, out var consumed);
+            offset += consumed;
+            if (sourceRune.Value == '\r')
+            {
+                if (offset < text.Length && text[offset] == '\n') offset++;
+                sourceRune = new Rune('\n');
+            }
             var isNewline = sourceRune.Value == '\n';
             var isWhitespace = IsCollapsibleWhitespace(sourceRune.Value) && !isNewline;
 
-            if (isNewline && !options.CollapseNewlines)
+            if (isNewline && !collapseNewlines)
             {
                 FlushWhitespace();
                 tokens.Add(new TextWrapToken(start, offset, sourceRune, 0, true, true));
@@ -609,11 +662,13 @@ public static class TextWrapping
     {
         if (tokens.Count == 0) return;
 
+        var trimSpaces = options.CollapseNewlines &&
+            options.WhiteSpace is TextWhiteSpaceMode.Normal or TextWhiteSpaceMode.Nowrap or TextWhiteSpaceMode.PreLine;
+        var allowWrap = options.WhiteSpace is not (TextWhiteSpaceMode.Pre or TextWhiteSpaceMode.Nowrap);
         var lineStart = 0;
         while (lineStart < tokens.Count)
         {
-            if (options.CollapseNewlines &&
-                options.WhiteSpace is TextWhiteSpaceMode.Normal or TextWhiteSpaceMode.Nowrap or TextWhiteSpaceMode.PreLine)
+            if (trimSpaces)
             {
                 while (lineStart < tokens.Count && tokens[lineStart].IsWhitespace)
                     lineStart++;
@@ -624,49 +679,40 @@ public static class TextWrapping
                 }
             }
 
-            var width = 0f;
-            var lastBreak = -1;
-            var widthAtBreak = 0f;
-            var wrapped = false;
-            for (var index = lineStart; index < tokens.Count; index++)
-            {
-                if (index > lineStart &&
-                    (tokens[index - 1].IsWhitespace || CanBreakBetween(tokens[index - 1].Rune, tokens[index].Rune)))
-                {
-                    lastBreak = index;
-                    widthAtBreak = width;
-                }
-
-                var advance = tokens[index].Advance;
-                var allowWrap = options.WhiteSpace is not (TextWhiteSpaceMode.Pre or TextWhiteSpaceMode.Nowrap);
-                if (allowWrap && constrainWidth && width > 0 && width + advance > maxWidth + LayoutWidthEpsilon)
-                {
-                    var lineEnd = lastBreak > lineStart ? lastBreak : index;
-                    var lineWidth = lastBreak > lineStart ? widthAtBreak : width;
-                    if (lineEnd <= lineStart) lineEnd = Math.Min(tokens.Count, lineStart + 1);
-                    lines.Add(new TextLineRange(tokens[lineStart].Start, tokens[lineEnd - 1].End, lineWidth));
-                    lineStart = lineEnd;
-                    wrapped = true;
-                    break;
-                }
-                width += advance;
-            }
-
-            if (wrapped) continue;
-            var lineEndFinal = tokens.Count;
-            if (options.CollapseNewlines &&
-                options.WhiteSpace is TextWhiteSpaceMode.Normal or TextWhiteSpaceMode.Nowrap or TextWhiteSpaceMode.PreLine)
-            {
-                while (lineEndFinal > lineStart && tokens[lineEndFinal - 1].IsWhitespace)
-                {
-                    width -= tokens[lineEndFinal - 1].Advance;
-                    lineEndFinal--;
-                }
-            }
-            if (lineEndFinal > lineStart)
-                lines.Add(new TextLineRange(tokens[lineStart].Start, tokens[lineEndFinal - 1].End, Math.Max(0, width)));
-            break;
+            var availableWidth = lines.Count == 0 ? maxWidth - Math.Max(0, options.TextIndent) : maxWidth;
+            var (end, width) = FitLine(tokens, lineStart,
+                allowWrap && constrainWidth ? availableWidth : float.PositiveInfinity, trimSpaces);
+            AddLine(lineStart, end, width);
+            lineStart = end;
         }
+
+        void AddLine(int start, int end, float width)
+        {
+            while (trimSpaces && end > start && tokens[end - 1].IsWhitespace)
+                width -= tokens[--end].Advance;
+            lines.Add(new TextLineRange(tokens[start].Start, tokens[end - 1].End, Math.Max(0, width)));
+        }
+    }
+
+    internal static (int End, float Width) FitLine(IReadOnlyList<TextWrapToken> tokens, int start,
+        float availableWidth, bool trimSpaces = false)
+    {
+        var width = 0f;
+        var lastBreak = start;
+        var widthAtBreak = 0f;
+        for (var index = start; index < tokens.Count; index++)
+        {
+            if (index > start && (tokens[index - 1].IsWhitespace || CanBreakBetween(tokens[index - 1].Rune, tokens[index].Rune)))
+            {
+                lastBreak = index;
+                widthAtBreak = width;
+            }
+            var token = tokens[index];
+            if (index > start && !(trimSpaces && token.IsWhitespace) && width + token.Advance > availableWidth + LayoutWidthEpsilon)
+                return lastBreak > start ? (lastBreak, widthAtBreak) : (index, width);
+            width += token.Advance;
+        }
+        return (tokens.Count, width);
     }
 
     // CSS 可折叠空白不包含全角空格、NBSP 或其他 Unicode 排版空格。
@@ -674,12 +720,15 @@ public static class TextWrapping
 
     private static bool CanBreakBetween(Rune previous, Rune current)
     {
+        if (IsNonBreaking(previous.Value) || IsNonBreaking(current.Value)) return false;
         if (previous.Value == 0x200b) return true;
         if (Rune.IsWhiteSpace(previous)) return true;
         if (previous.Value is '-' or '/' or '\\') return true;
         if (!IsCjk(previous) && !IsCjk(current)) return false;
         return !IsOpeningPunctuation(previous.Value) && !IsClosingPunctuation(current.Value);
     }
+
+    private static bool IsNonBreaking(int value) => value is 0x00a0 or 0x2007 or 0x202f or 0x2060 or 0xfeff;
 
     private static bool IsCjk(Rune rune) => rune.Value is
         >= 0x2e80 and <= 0x9fff or

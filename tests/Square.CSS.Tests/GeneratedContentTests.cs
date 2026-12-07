@@ -116,6 +116,38 @@ public sealed class GeneratedContentTests
     }
 
     [Fact]
+    public void ChildListEditsUpdateCountersInOtherBranchesAndRestoreRemovedPseudoContent()
+    {
+        var engine = CreateEngine("""
+            .root { counter-reset: section; }
+            .step { counter-increment: section; }
+            .badge::before { content: counter(section); }
+            """);
+        var root = new View();
+        root.ClassList.Add("root");
+        var list = new View();
+        var badge = new View();
+        badge.ClassList.Add("badge");
+        root.Children.Add(list);
+        root.Children.Add(badge);
+        using var scope = CssStyleReconciler.ApplyOwnedScope(engine, root);
+        CssStyleReconciler.Flush(root);
+        Assert.Equal("0", GeneratedText(badge, 0));
+
+        var step = new View();
+        step.ClassList.Add("step");
+        list.Children.Add(step);
+        CssStyleReconciler.Flush(root);
+        Assert.Equal("1", GeneratedText(badge, 0));
+        list.Children.Remove(step);
+        CssStyleReconciler.Flush(root);
+        Assert.Equal("0", GeneratedText(badge, 0));
+        badge.Children.RemoveAt(0);
+        CssStyleReconciler.Flush(root);
+        Assert.Equal("0", GeneratedText(badge, 0));
+    }
+
+    [Fact]
     public void NestedCountersUseDecimalScopesAndRecomputeAfterClassChanges()
     {
         var engine = CreateEngine("""

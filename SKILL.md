@@ -22,7 +22,7 @@ description: "帮助 AI Agent 快速理解和修改 Square 仓库。首次进入
 - 模板在编译期生成 C# 组件；运行时维护 Element Tree，桌面继续构建 Display Tree，浏览器 WASM 经 `HtmlPageSession`/`HtmlExporter` 生成语义 HTML/CSS。两者通过响应式订阅及失效标记更新；修改布局、样式或绑定时，要追踪失效与生命周期，不能只看最终绘制函数。
 - `Square.UI`、`Square.Runtime`、`Square.Controls`、`Square.CSS`、`Square.Rendering`、`Square.Text`、`Square.Graphics`、`Square.Hosting` 等是 [Square 核心工程](src/Square/Square.csproj)中的逻辑模块/命名空间，并非各自独立的工程。Software 渲染实现在核心的 [Backends](src/Square/Backends) 中。
 - [Square.Compiler](src/Square.Compiler/Square.Compiler.csproj) 是独立的 Roslyn 生成器工程，目标为 `netstandard2.0;net10.0`；Analyzer 使用前者，测试和语言服务使用后者。`Square.Markup` 的兼容实现位于编译器的 [Markup](src/Square.Compiler/Markup)，不要凭命名空间猜测物理目录。
-- 具体 Platform/Backend 通过核心抽象接入；平台窗口、输入、IME 与图形绘制分层。Skia、Vulkan、Direct2D 等是独立工程，核心不能反向引用它们。桌面宿主支持 Win32/X11/macOS；Android 仍是 Experimental，另有独立的 Godot 集成。
+- 具体 Platform/Backend 通过核心抽象接入；平台窗口、输入、IME 与图形绘制分层。Skia、Vulkan、Direct2D 等是独立工程，核心不能反向引用它们。桌面宿主支持 Win32/X11/Wayland/macOS；Android 仍是 Experimental，另有独立的 Godot 集成。
 - NuGet 包使用 `Wuldas.Square` / `Wuldas.Square.*` 名称，程序集和命名空间仍为 `Square` / `Square.*`。框架仓库的项目引用与外部应用的 NuGet 引用要分别核对。
 
 ```text
@@ -52,7 +52,7 @@ description: "帮助 AI Agent 快速理解和修改 Square 仓库。首次进入
 | 文字测量、字体、换行、光标/选择区 | 核心 [Text](src/Square/Text)、[TextLayout](src/Square/Graphics/Primitives/TextLayout.cs) 及目标后端 | [Graphics 测试](tests/Square.Graphics.Tests)、[UI 测试](tests/Square.UI.Tests)；[Text](docs/Text.md) |
 | Display Tree、脏区、Canvas、Software 绘制 | 核心 [Rendering](src/Square/Rendering)、[Graphics](src/Square/Graphics)、[Backends](src/Square/Backends) | [Backends 测试](tests/Square.Backends.Tests)、[Graphics 测试](tests/Square.Graphics.Tests)；[Rendering](docs/Rendering.md) |
 | 特定图形后端 | [Vulkan](src/Square.Backends.Vulkan)、[Skia](src/Square.Backends.Skia)、[Direct2D](src/Square.Backends.Direct2D) | [Vulkan 测试](tests/Square.Backends.Vulkan.Tests)、[Skia 测试](tests/Square.Backends.Skia.Tests)、[Direct2D 测试](tests/Square.Backends.Direct2D.Tests)、[一致性测试](tests/Square.Backends.Conformance.Tests) |
-| 窗口、输入、IME、剪贴板、宿主循环 | 核心 [Platform 抽象](src/Square/Platform)、[Hosting](src/Square/Hosting)；[Win32](src/Square.Platform.Win32)、[X11](src/Square.Platform.X11)、[MacOS](src/Square.Platform.MacOS) | [Platform 测试](tests/Square.Platform.Tests)、[UI 测试](tests/Square.UI.Tests)；[Win32 输入与边框](docs/Win32-Input-and-Custom-Frame.md) |
+| 窗口、输入、IME、剪贴板、宿主循环 | 核心 [Platform 抽象](src/Square/Platform)、[Hosting](src/Square/Hosting)；[Win32](src/Square.Platform.Win32)、[X11](src/Square.Platform.X11)、[Wayland](src/Square.Platform.Wayland)、[MacOS](src/Square.Platform.MacOS) | [Platform 测试](tests/Square.Platform.Tests)、[UI 测试](tests/Square.UI.Tests)；[Win32 输入与边框](docs/Win32-Input-and-Custom-Frame.md) |
 | 图片解码、帧、元数据 | [Square.Images](src/Square.Images) | [Images 测试](tests/Square.Images.Tests)、[图片 fixture 说明](tests/Square.Images.Tests/Fixtures/README.md) |
 | 路由、RichText、Markdown、代码编辑器、终端、WebView | [Extensions](src/Square.Extensions)、[Markdown](src/Square.Extensions.Markdown)、[CodeEditor](src/Square.Extensions.CodeEditor)、[Terminal](src/Square.Extensions.Terminal)、[WebView](src/Square.Extensions.WebView) | 路由/RichText/Markdown 在 [UI 测试](tests/Square.UI.Tests)；另有 [CodeEditor](tests/Square.Extensions.CodeEditor.Tests)、[Terminal](tests/Square.Extensions.Terminal.Tests)、[WebView](tests/Square.Extensions.WebView.Tests) 测试 |
 | 静态 HTML、Web/WASM 宿主 | [Native.Html](src/Square.Native.Html)（含共享 [HtmlPageSession](src/Square.Native.Html/HtmlPageSession.cs)）、[Hosting.WebAssembly](src/Square.Hosting.WebAssembly)、[square.js](src/Square.Hosting.WebAssembly/square.js)、兼容 [Hosting.Web](src/Square.Hosting.Web) | [Native.Html 测试](tests/Square.Native.Html.Tests)、[WASM 浏览器测试](tests/Square.Hosting.WebAssembly.Tests)、[Hosting.Web 测试](tests/Square.Hosting.Web.Tests)；[Web Hosting](docs/Web-Hosting.md)、[WASM 样例](samples/Square.Sample.WebAssembly) |
@@ -119,7 +119,7 @@ dotnet build samples/Square.Sample.Vue/Square.Sample.Vue.csproj -p:SquareEmitCom
 
 随后在该工程的 `obj` 下查找生成文件，只用于诊断；修改模板或生成器。仓库样例显式配置 `AdditionalFiles`，根配置关闭默认模板发现；NuGet 编译器包默认启用发现。排查“新增模板没有编译”时检查对应工程和 [buildTransitive targets](src/Square.Compiler/buildTransitive/Square.Compiler.targets)。
 
-平台由 `SquareTargetPlatform` 及条件引用决定，可用值为 `Win32`、`X11`、`MacOS`、`Android`、`Browser`，必须与 RID 匹配；`browser-wasm` 自动选择 `Browser`，不注册桌面平台或绘制后端。主样例选择可选后端时同时检查构建开关与运行参数；其 NativeAOT 开关为 `SquareSamplePublishAot=true`，发布时默认关闭部分可选功能，详见 [主样例项目](samples/Square.Sample/Square.Sample.csproj)。包消费或 AOT 行为变更还需做相应的包安装/发布 smoke test，不能仅凭 Debug 运行判断。
+平台由 `SquareTargetPlatform` 及条件引用决定，可用值为 `Win32`、`X11`、`Wayland`、`MacOS`、`Android`、`Browser`，必须与 RID 匹配。Linux 默认 X11，Wayland 需要显式指定并使用带 Wayland 驱动的 SDL 2.26+（2.x）。`browser-wasm` 自动选择 `Browser`，不注册桌面平台或绘制后端。主样例选择可选后端时同时检查构建开关与运行参数；其 NativeAOT 开关为 `SquareSamplePublishAot=true`，发布时默认关闭部分可选功能，详见 [主样例项目](samples/Square.Sample/Square.Sample.csproj)。包消费或 AOT 行为变更还需做相应的包安装/发布 smoke test，不能仅凭 Debug 运行判断。
 
 ## 5. 修改时保持的边界
 

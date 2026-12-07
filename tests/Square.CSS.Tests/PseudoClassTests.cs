@@ -283,10 +283,14 @@ public class PseudoClassTests
         Assert.False(root.NeedsPaint);
     }
 
-    [Fact]
-    public void HoverOutsideMatchingSelectorsDoesNotQueueStyleReplay()
+    [Theory]
+    [InlineData(ElementState.Hover, "hover", false)]
+    [InlineData(ElementState.Active, "active", false)]
+    [InlineData(ElementState.Focus, "focus", false)]
+    [InlineData(ElementState.FocusVisible, "focus-visible", true)] // UA outline applies to every element.
+    public void InteractionStateQueuesReplayForMatchingAuthorOrUserAgentRules(ElementState state, string pseudo, bool expectedReplay)
     {
-        var sheet = new CssParser(new CssTokenizer("Button:hover { background: blue; }").Tokenize()).Parse();
+        var sheet = new CssParser(new CssTokenizer($"Button:{pseudo} {{ background: blue; }}").Tokenize()).Parse();
         var engine = new CssEngine();
         engine.LoadStyleSheet(sheet);
         var root = new Square.Controls.View();
@@ -295,10 +299,10 @@ public class PseudoClassTests
         engine.ApplyStylesToTree(root);
         CssStyleReconciler.Flush(root);
 
-        view.SetState(ElementState.Hover, true);
+        view.SetState(state, true);
 
-        Assert.True(view.HasState(ElementState.Hover));
-        Assert.False(CssStyleReconciler.HasWorkForTree(root));
+        Assert.True(view.HasState(state));
+        Assert.Equal(expectedReplay, CssStyleReconciler.HasWorkForTree(root));
     }
 
     [Fact]

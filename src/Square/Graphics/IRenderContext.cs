@@ -118,3 +118,9 @@ public interface IRenderBitmapSource
     /// <summary>截取当前帧缓冲的独立副本。</summary>
     Bitmap CaptureBitmap();
 }
+
+// Optional readback of the retained present surface, without scheduling a render.
+internal interface IPresentedFrameSource
+{
+    Bitmap? TryCapturePresentedFrame();
+}

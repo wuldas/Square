@@ -244,6 +244,26 @@ public class EventModelTests
     }
 
     [Fact]
+    public void DispatchSkipsRemovedListenersAndDefersNewListeners()
+    {
+        var target = new TestNode();
+        var calls = new List<string>();
+        void Removed(Event e) => calls.Add("removed");
+        void Added(Event e) => calls.Add("added");
+        target.AddEventListener("click", _ =>
+        {
+            calls.Add("first");
+            target.RemoveEventListener("click", Removed);
+            target.AddEventListener("click", Added);
+        });
+        target.AddEventListener("click", Removed);
+        target.DispatchEvent(StandardEvents.CreateClick());
+        target.DispatchEvent(StandardEvents.CreateClick());
+
+        Assert.Equal(new[] { "first", "first", "added" }, calls);
+    }
+
+    [Fact]
     public void OnceListenerIsRemovedBeforeReentrantDispatch()
     {
         var target = new TestNode();

@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using Square.Graphics;
+using Square.Graphics.Codecs;
 
 namespace Square.Images.Png;
 
@@ -140,7 +141,7 @@ internal static class ApngDecoder
                 {
                     frame = PngDecoder.DecodeFrame(encoded.Control.Width, encoded.Control.Height,
                         state.BitDepth, state.ColorType, state.Interlace, state.Palette, state.Transparency,
-                        encoded.Data, options);
+                        encoded.Data, options.PngOptions);
                 }
                 catch (InvalidDataException error)
                 {

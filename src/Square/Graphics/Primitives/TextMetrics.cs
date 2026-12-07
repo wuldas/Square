@@ -72,8 +72,10 @@ public static class TextMetrics
 
     /// <summary>计算行盒顶部到基线的偏移。</summary>
     public static float GetBaselineOffset(Font font, float lineHeight)
+        => GetBaselineOffset(GetFontMetrics(font), lineHeight);
+
+    internal static float GetBaselineOffset(FontMetrics metrics, float lineHeight)
     {
-        var metrics = GetFontMetrics(font);
         var ascent = Math.Max(0, -metrics.Ascent);
         var descent = Math.Max(0, metrics.Descent);
         return (lineHeight - ascent - descent) / 2f + ascent;
@@ -101,8 +103,7 @@ public static class TextMetrics
         }
 
         var lineHeight = GetLineHeight(layout.Font, layout.LineHeight);
-        var lines = TextWrapping.Wrap(layout.Text, layout.MaxSize.Width,
-            (_, rune) => GetGlyphMetrics(layout.Font, rune).AdvanceX, layout.WrappingOptions);
+        var lines = layout.GetPortableVisualLines();
         var result = Rect.Empty;
         var hasBounds = false;
         for (var lineIndex = 0; lineIndex < lines.Count; lineIndex++)
@@ -110,7 +111,7 @@ public static class TextMetrics
             var line = lines[lineIndex];
             var x = layout.GetLineOriginX(origin.X, lineIndex, line.Width);
             var lineTop = origin.Y + lineIndex * lineHeight;
-            foreach (var visualRune in layout.EnumerateVisualRunes(line))
+            foreach (var visualRune in line.Runes)
             {
                 var glyph = GetGlyphMetrics(layout.Font, visualRune.Glyph);
                 var ink = GetGlyphBoundsInLine(layout.Font, visualRune.Glyph, lineHeight).Offset(x, lineTop);

@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('Win32', 'X11', 'MacOS', 'Android')][string]$Platform,
+    [Parameter(Mandatory)][ValidateSet('Win32', 'X11', 'Wayland', 'MacOS', 'Android')][string]$Platform,
     [string]$WorkDirectory = (Join-Path ([IO.Path]::GetTempPath()) ("square-templates-" + [guid]::NewGuid().ToString('N')))
 )
 $ErrorActionPreference = 'Stop'
@@ -76,7 +76,7 @@ try {
   <ItemGroup><ProjectReference Include="$escapedProject" /></ItemGroup>
 </Project>
 "@ | Set-Content (Join-Path $smoke 'Smoke.csproj')
-        $rid = switch ($target) { 'Win32' { 'win-x64' } 'X11' { 'linux-x64' } 'MacOS' { 'osx-x64' } }
+        $rid = switch ($target) { 'Win32' { 'win-x64' } 'X11' { 'linux-x64' } 'Wayland' { 'linux-x64' } 'MacOS' { 'osx-x64' } }
         $output = Join-Path $smoke 'publish'
         Invoke-DotNet @('publish', (Join-Path $smoke 'Smoke.csproj'), '-c', 'Release', '-r', $rid, '--self-contained', 'true', '-p:PublishAot=true', "-p:SquareTargetPlatform=$target", '-o', $output)
         $executable = Join-Path $output $(if ($IsWindows) { 'Smoke.exe' } else { 'Smoke' })

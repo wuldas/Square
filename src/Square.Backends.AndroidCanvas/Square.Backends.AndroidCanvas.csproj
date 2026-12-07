@@ -11,8 +11,12 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Square\Square.csproj" />
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.Android" />
   </ItemGroup>
-  <ItemGroup>
+  <ItemGroup Condition="'$(SquareEnableAndroidSkia)' == 'true'">
     <PackageReference Include="SkiaSharp.Views" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(SquareEnableAndroidSkia)' != 'true'">
+    <Compile Remove="AndroidSkiaRenderContext.cs" />
   </ItemGroup>
 </Project>

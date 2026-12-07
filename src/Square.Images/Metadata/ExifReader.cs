@@ -6,12 +6,13 @@ internal static class ExifReader
 {
     private static readonly byte[] Prefix = [(byte)'E', (byte)'x', (byte)'i', (byte)'f', 0, 0];
 
-    public static ImageOrientation ReadJpegOrientation(ReadOnlySpan<byte> data, ImageDecoderOptions options)
+    public static ImageOrientation ReadJpegOrientation(ReadOnlySpan<byte> data, ImageDecoderOptions options, CancellationToken cancellationToken)
     {
         if (data.Length < 4 || data[0] != 0xFF || data[1] != 0xD8) return ImageOrientation.Normal;
         var offset = 2;
         while (offset < data.Length)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (data[offset] != 0xFF) throw new InvalidDataException("JPEG marker prefix is missing while reading metadata.");
             while (offset < data.Length && data[offset] == 0xFF) offset++;
             if (offset >= data.Length) throw new InvalidDataException("JPEG metadata is truncated.");

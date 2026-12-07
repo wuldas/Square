@@ -17,15 +17,18 @@ public static class SquareDocumentService
         new(StringComparer.Ordinal);
     private static readonly LinkedList<string> SyntaxTreeCacheOrder = new();
 
-    public static SquareParseResult Parse(string source, string sourcePath)
+    public static SquareParseResult Parse(string source, string sourcePath) =>
+        ValidateDirectives(ParseSyntax(source, sourcePath));
+
+    private static SquareParseResult ValidateDirectives(SquareParseResult syntaxResult)
     {
-        var syntaxResult = ParseSyntax(source, sourcePath);
         if (!syntaxResult.IsSuccess)
             return syntaxResult;
 
+        var source = syntaxResult.SourceText.ToString();
         var diagnostics = DirectiveValidator.CollectDiagnostics(
             syntaxResult.SourcePath,
-            syntaxResult.SourceText.ToString(),
+            source,
             syntaxResult.ParsedSqxDocument,
             DirectiveCatalog.BuiltIn);
 
@@ -35,7 +38,7 @@ public static class SquareDocumentService
             diagnostics,
             syntaxResult.ParsedDocument);
         StoreSyntaxTree(
-            source ?? string.Empty,
+            source,
             syntaxResult.SourcePath,
             new SquareParseResult(
                 syntaxResult.SourcePath,
@@ -82,7 +85,7 @@ public static class SquareDocumentService
     {
         var strictResult = ParseSyntax(source, sourcePath);
         if (strictResult.IsSuccess)
-            return Parse(source, sourcePath);
+            return ValidateDirectives(strictResult);
 
         try
         {

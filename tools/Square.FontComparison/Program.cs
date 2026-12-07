@@ -15,7 +15,8 @@ internal static class Program
                 "capture-browser" => await CaptureBrowserAsync(GetOption(args, "--output") ?? "artifacts/font-comparison/chrome"),
                 "capture-square" => await CaptureSquareAsync(
                     GetOption(args, "--backend") ?? "Software",
-                    GetOption(args, "--output") ?? "artifacts/font-comparison/software"),
+                    GetOption(args, "--output") ?? "artifacts/font-comparison/software",
+                    args.Contains("--shape-text", StringComparer.OrdinalIgnoreCase)),
                 "compare" => await CompareAsync(args),
                 "compare-controls" => await CompareControlsAsync(args),
                 "capture-controls-square" => await CaptureControlsSquareAsync(args),
@@ -52,11 +53,11 @@ internal static class Program
         return 0;
     }
 
-    private static async Task<int> CaptureSquareAsync(string backend, string output)
+    private static async Task<int> CaptureSquareAsync(string backend, string output, bool shapeText)
     {
         await ComparisonAssets.LoadAndRegisterFontsAsync();
         var cases = await ComparisonAssets.LoadCasesAsync();
-        await SquareCapture.CaptureAsync(backend, cases, Path.GetFullPath(output));
+        await SquareCapture.CaptureAsync(backend, cases, Path.GetFullPath(output), shapeText);
         return 0;
     }
 
@@ -67,9 +68,10 @@ internal static class Program
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var fonts = await ComparisonAssets.LoadAndRegisterFontsAsync();
         var cases = await ComparisonAssets.LoadCasesAsync();
+        var shapeText = args.Contains("--shape-text", StringComparer.OrdinalIgnoreCase);
         await BrowserCapture.CaptureAsync(fonts, cases, Path.Combine(output, "chrome"));
         foreach (var backend in backends)
-            await RunSquareChildAsync(backend, Path.Combine(output, backend.ToLowerInvariant()));
+            await RunSquareChildAsync(backend, Path.Combine(output, backend.ToLowerInvariant()), shapeText);
         var report = await ComparisonEngine.CompareAsync(output, backends);
         Console.WriteLine(JsonSerializer.Serialize(report.Renderers.Select(renderer => new
         {
@@ -81,7 +83,7 @@ internal static class Program
         return report.Renderers.Any(renderer => renderer.Failed > 0) ? 1 : 0;
     }
 
-    private static async Task RunSquareChildAsync(string backend, string output)
+    private static async Task RunSquareChildAsync(string backend, string output, bool shapeText)
     {
         var processPath = Environment.ProcessPath ?? "dotnet";
         var startInfo = new System.Diagnostics.ProcessStartInfo
@@ -96,6 +98,7 @@ internal static class Program
         startInfo.ArgumentList.Add(backend);
         startInfo.ArgumentList.Add("--output");
         startInfo.ArgumentList.Add(output);
+        if (shapeText) startInfo.ArgumentList.Add("--shape-text");
         using var process = System.Diagnostics.Process.Start(startInfo)
             ?? throw new InvalidOperationException($"Unable to start Square {backend} capture process.");
         await process.WaitForExitAsync();

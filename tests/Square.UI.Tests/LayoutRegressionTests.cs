@@ -102,6 +102,38 @@ public class LayoutRegressionTests
         Assert.Equal(new Rect(0, 0, 200, 120), root.Geometry);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DialogContentResizeHonorsConcurrentPageChanges(bool changePage)
+    {
+        var root = new View();
+        var panel = new View();
+        var row = new View();
+        var dialog = new Dialog();
+        var field = new View();
+        root.Style.CssText = "display: flex; flex-direction: column";
+        panel.Style.CssText = "display: flex; flex-direction: column";
+        row.Style.Set("height", "20px");
+        dialog.Style.CssText = "display: flex; width: 100px; height: 80px";
+        field.Style.Set("width", "20px");
+        root.Children.Add(panel);
+        panel.Children.Add(row);
+        panel.Children.Add(dialog);
+        dialog.Children.Add(field);
+        var engine = new LayoutEngine();
+        engine.EnableRetainedFlexLayout();
+        var size = new Size(400, 160);
+        engine.MeasureAndArrange(root, size);
+
+        field.Style.Set("width", "60px");
+        if (changePage) row.Style.Set("height", "50px");
+        engine.MeasureAndArrange(root, size);
+
+        Assert.Equal(60, field.Geometry.Width);
+        Assert.Equal(changePage ? 50 : 20, panel.Geometry.Height);
+    }
+
     [Fact]
     public void IntrinsicMeasurementOfPercentageTrackDoesNotPropagateTheUnboundedWidth()
     {

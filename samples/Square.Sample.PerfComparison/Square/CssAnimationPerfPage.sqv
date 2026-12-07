@@ -2,7 +2,7 @@
   <article class="perf-page">
     <header class="perf-header">
       <h1>CSS 动画性能对比</h1>
-      <p>240 方块 × 3 组 · 6 秒循环 · 目标 60 FPS</p>
+      <p>240 方块 × 3 组动画 · 逐帧增删 · 目标 60 FPS</p>
     </header>
 
     <section class="perf-section">
@@ -26,11 +26,30 @@
       </div>
     </section>
 
+    <section class="perf-section">
+      <h2>元素增删（每帧一个，宽 4 px）</h2>
+      <div id="mutation-grid" class="perf-grid"></div>
+    </section>
   </article>
 </template>
 <script lang="csharp">
   // Keep the workload identical across Square, Avalonia, Electron and Flutter.
   public static readonly int[] Boxes = new int[240];
+
+  public event System.Action? AnimationFrame;
+
+  protected override void OnAttachedCore()
+  {
+      base.OnAttachedCore();
+      DispatchEvent(Square.Events.StandardEvents.CreateRequestFrame(System.TimeSpan.Zero));
+  }
+
+  protected override void OnFrameDueCore()
+  {
+      base.OnFrameDueCore();
+      AnimationFrame?.Invoke();
+      DispatchEvent(Square.Events.StandardEvents.CreateRequestFrame(System.TimeSpan.Zero));
+  }
 </script>
 <style>
   .perf-page { display: block; width: 100%; box-sizing: border-box; padding: 8px; background-color: #f3f6fb; color: #1e293b; font-family: Arial, sans-serif; }
@@ -40,6 +59,7 @@
   .perf-section { display: block; margin-top: 5px; padding: 5px; background-color: #ffffff; border: 1px solid #94a3b8; border-radius: 6px; }
   .perf-section h2 { font-size: 16px; margin: 0 0 3px; }
   .perf-grid { display: flex; flex-wrap: wrap; }
+  .perf-mutation { flex: none; width: 4px; height: 30px; margin-bottom: 4px; background-color: #10b981; }
   .perf-shift, .perf-fade, .perf-wobble { flex: none; width: 30px; height: 30px; margin: 0 5px 4px 0; }
   .perf-shift { animation-name: perf-shift; animation-duration: 6s; animation-timing-function: linear; animation-iteration-count: infinite; }
   .perf-spin { display: block; width: 30px; height: 30px; animation-name: perf-spin; animation-duration: 6s; animation-timing-function: linear; animation-iteration-count: infinite; }

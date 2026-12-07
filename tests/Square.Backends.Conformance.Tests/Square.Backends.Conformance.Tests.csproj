@@ -19,6 +19,7 @@
     <ProjectReference Include="..\..\src\Square.Backends.Vulkan\Square.Backends.Vulkan.csproj" />
     <ProjectReference Include="..\..\src\Square.Platform.Win32\Square.Platform.Win32.csproj" Condition="'$(SquareTargetPlatform)' == 'Win32'" />
     <ProjectReference Include="..\..\src\Square.Platform.X11\Square.Platform.X11.csproj" Condition="'$(SquareTargetPlatform)' == 'X11'" />
+    <ProjectReference Include="..\..\src\Square.Platform.Wayland\Square.Platform.Wayland.csproj" Condition="'$(SquareTargetPlatform)' == 'Wayland'" />
   </ItemGroup>
 
 </Project>

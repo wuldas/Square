@@ -10,7 +10,9 @@ public enum NativeRenderTargetKind
     /// <summary>Android Vulkan 原生窗口渲染目标。</summary>
     AndroidVulkan,
     /// <summary>通用 Win32 窗口渲染目标。</summary>
-    Win32
+    Win32,
+    /// <summary>Wayland Vulkan 渲染目标。</summary>
+    WaylandVulkan
 }
 
 /// <summary>原生窗口渲染目标，供 GPU 后端使用。</summary>
@@ -20,7 +22,7 @@ public interface INativeRenderTarget
     NativeRenderTargetKind Kind { get; }
     /// <summary>窗口句柄。</summary>
     IntPtr WindowHandle { get; }
-    /// <summary>显示句柄（X11）或实例句柄（Win32）。</summary>
+    /// <summary>显示句柄（X11 / Wayland）或实例句柄（Win32）。</summary>
     IntPtr DisplayHandle { get; }
     /// <summary>屏幕编号。</summary>
     int Screen { get; }
@@ -53,6 +55,15 @@ public sealed record X11VulkanRenderTarget(IntPtr DisplayHandle, IntPtr WindowHa
 {
     /// <inheritdoc/>
     public NativeRenderTargetKind Kind => NativeRenderTargetKind.X11Vulkan;
+}
+
+/// <summary>Wayland Vulkan 渲染目标，分别持有借用的 wl_display 和 wl_surface 指针。</summary>
+public sealed record WaylandVulkanRenderTarget(IntPtr DisplayHandle, IntPtr WindowHandle) : INativeRenderTarget
+{
+    /// <inheritdoc/>
+    public NativeRenderTargetKind Kind => NativeRenderTargetKind.WaylandVulkan;
+    /// <inheritdoc/>
+    public int Screen => 0;
 }
 
 /// <summary>Android Vulkan 原生窗口渲染目标。</summary>

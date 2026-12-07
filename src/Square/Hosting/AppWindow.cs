@@ -23,6 +23,7 @@ public sealed class AppWindow : IRenderBackendApplication
     private readonly int _initialHeight;
     private string _title;
     private string _renderBackend = "Software";
+    private bool _softwareDoubleBufferingEnabled = true;
     private ScrollbarDeviceProfile _scrollbarProfile = ScrollbarDeviceProfile.Auto;
     private Size _clientSize;
     private float _dpiScale = 1f;
@@ -122,6 +123,18 @@ public sealed class AppWindow : IRenderBackendApplication
     /// <summary>软件渲染表面类型。</summary>
     public SoftwareRenderSurfaceKind SoftwareSurface { get; set; } = SoftwareRenderSurfaceKind.Auto;
 
+    /// <summary>Win32 Software 窗口是否使用双缓冲呈现。默认开启，在运行窗口前设置。</summary>
+    public bool SoftwareDoubleBufferingEnabled
+    {
+        get => _softwareDoubleBufferingEnabled;
+        set
+        {
+            if (_runtime?.IsRunning == true)
+                throw new InvalidOperationException("Software double buffering cannot be changed while the application is running.");
+            _softwareDoubleBufferingEnabled = value;
+        }
+    }
+
     /// <summary>窗口背景色。</summary>
     public Color Background { get; set; } = Color.White;
 
@@ -214,6 +227,14 @@ public sealed class AppWindow : IRenderBackendApplication
     public event Action<Size>? SizeChanged;
     /// <summary>窗口状态变化时触发。</summary>
     public event Action<AppWindowState>? StateChanged;
+    private long _presentedFrameNumber;
+    internal long PresentedFrameNumber => Interlocked.Read(ref _presentedFrameNumber);
+    internal event Action? FramePresented;
+    internal void NotifyFramePresented()
+    {
+        Interlocked.Increment(ref _presentedFrameNumber);
+        FramePresented?.Invoke();
+    }
     /// <summary>窗口关闭时触发。</summary>
     public event Action? Closed;
     /// <summary>原生关闭请求。仅在宿主支持取消时触发。</summary>
@@ -415,8 +436,25 @@ public sealed class AppWindow : IRenderBackendApplication
     /// <summary>注入 DevTools 滚轮事件。</summary>
     public Task InjectWheelAsync(DevToolsWheelInput input) => RequireRuntime().InjectWheelAsync(input);
 
+    internal Task InjectPreviewPointerAsync(DevToolsPointerInput input, long owner, CancellationToken token) =>
+        RequireRuntime().InjectPreviewPointerAsync(input, owner, token);
+
+    internal void ReleasePreviewPointer(long owner) => _runtime?.ReleasePreviewPointer(owner);
+
+    internal Task<bool> InjectPreviewKeyAsync(DevToolsKeyInput input, bool repeat, CancellationToken token) =>
+        RequireRuntime().InjectPreviewKeyAsync(input, repeat, token);
+
     /// <summary>捕获当前渲染器位图。</summary>
     public Task<Bitmap> CaptureRendererBitmapAsync() => RequireRuntime().CaptureRendererBitmapAsync();
+
+    internal Task<PresentedFrame?> CapturePresentedFrameAsync(CancellationToken token, long? excludeOverlayOwner = null) =>
+        RequireRuntime().CapturePresentedFrameAsync(token, excludeOverlayOwner);
+
+    internal Task<int?> HitTestElementIdAsync(Point point, CancellationToken token) =>
+        RequireRuntime().HitTestElementIdAsync(point, token);
+
+    internal Task<ElementInspectionBoxModel?> InspectClientBoxAsync(int id, CancellationToken token) =>
+        RequireRuntime().InspectClientBoxAsync(id, token);
 
     /// <summary>捕获元素检查快照。</summary>
     public Task<ElementInspectionSnapshot> CaptureInspectionSnapshotAsync(
@@ -488,6 +526,7 @@ public sealed class AppWindow : IRenderBackendApplication
         Height = _initialHeight,
         RenderBackend = RenderBackend,
         SoftwareSurface = SoftwareSurface,
+        SoftwareDoubleBufferingEnabled = SoftwareDoubleBufferingEnabled,
         TitleStyle = TitleStyle,
         BorderStyle = BorderStyle,
         OwnerHandle = OwnerHandle,
@@ -523,6 +562,7 @@ public sealed class AppWindow : IRenderBackendApplication
         var child = new AppWindow(content.TagName, checked((int)requestedSize.Width), checked((int)requestedSize.Height))
         {
             RenderBackend = RenderBackend,
+            SoftwareDoubleBufferingEnabled = SoftwareDoubleBufferingEnabled,
             Background = Background,
             RenderingMode = RenderingMode,
             PowerSavingEnabled = PowerSavingEnabled,

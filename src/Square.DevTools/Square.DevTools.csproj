@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Square\Square.csproj" />
+    <PackageReference Include="StbImageWriteSharp" />
   </ItemGroup>
 
 </Project>

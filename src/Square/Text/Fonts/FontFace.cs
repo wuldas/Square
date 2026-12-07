@@ -23,7 +23,7 @@ public sealed class FontFace
 {
     private readonly object _gate = new();
     private Task? _loadTask;
-    private byte[]? _data;
+    private IReadOnlyList<byte>? _data;
     private readonly string? _sourcePath;
     private readonly byte[]? _sourceBytes;
 
@@ -112,7 +112,7 @@ public sealed class FontFace
             byte[] bytes;
             if (_sourceBytes != null)
             {
-                bytes = _sourceBytes;
+                bytes = (byte[])_sourceBytes.Clone();
             }
             else
             {
@@ -125,22 +125,13 @@ public sealed class FontFace
             if (bytes.Length == 0)
                 throw new InvalidOperationException("Font file is empty.");
 
-            var offset = 0;
-            if (_sourcePath != null &&
-                _sourcePath.EndsWith(".ttc", StringComparison.OrdinalIgnoreCase))
-            {
-                offset = GetTtcOffset(bytes, 0);
-                if (offset < 0)
-                    throw new InvalidOperationException("Invalid TTC font collection.");
-            }
-
-            // 验证 STB 可解析
-            var info = StbTrueTypeSharp.StbTrueType.CreateFont(bytes, offset);
-            if (info == null)
+            var offset = OpenTypeFace.GetFaceOffset(bytes, 0);
+            var entry = new FontEntry(Family, bytes, Math.Max(0, offset), Weight, Style);
+            if (offset < 0 || entry.AcquireFontInfo() == null)
                 throw new InvalidOperationException("Unable to parse font data.");
 
-            _data = bytes;
-            FontCollection.Shared.Register(Family, bytes, offset, Weight, Style);
+            _data = Array.AsReadOnly(bytes);
+            FontCollection.Shared.Register(entry);
             Square.Text.FontManager.Instance.RegisterLoadedFamily(Family);
             Status = FontFaceLoadStatus.Loaded;
         }
@@ -164,9 +155,4 @@ public sealed class FontFace
         return source;
     }
 
-    private static unsafe int GetTtcOffset(byte[] data, int index)
-    {
-        fixed (byte* p = data)
-            return StbTrueTypeSharp.StbTrueType.stbtt_GetFontOffsetForIndex(p, index);
-    }
 }

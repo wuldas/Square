@@ -1,4 +1,6 @@
+using System.Net;
 using System.Net.WebSockets;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Square.Hosting;
@@ -8,6 +10,36 @@ namespace Square.DevTools.Tests;
 
 public sealed class CdpTransportTests
 {
+    [Fact]
+    public async Task FirstFrameAfterIdleIsTheCdpReplyThatChromeExpects()
+    {
+        await using var server = DevToolsServer.Start(new AppWindow("idle transport"), new() { AllowChromeInspect = true });
+        using var http = new HttpClient();
+        using var upgrade = new HttpRequestMessage(HttpMethod.Get, $"{server.BaseAddress}/devtools/page/{server.TargetId}");
+        upgrade.Headers.Connection.Add("Upgrade");
+        upgrade.Headers.Upgrade.ParseAdd("websocket");
+        upgrade.Headers.Add("Sec-WebSocket-Version", "13");
+        upgrade.Headers.Add("Sec-WebSocket-Key", Convert.ToBase64String(RandomNumberGenerator.GetBytes(16)));
+        using var response = await http.SendAsync(upgrade, HttpCompletionOption.ResponseHeadersRead);
+        Assert.Equal(HttpStatusCode.SwitchingProtocols, response.StatusCode);
+        using var stream = await response.Content.ReadAsStreamAsync();
+        using var client = WebSocket.CreateFromStream(stream, isServer: false, subProtocol: null, keepAliveInterval: TimeSpan.Zero);
+
+        await Task.Delay(WebSocket.DefaultKeepAliveInterval + TimeSpan.FromSeconds(2));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        await client.SendAsync("""{"id":1,"method":"Page.enable"}"""u8.ToArray().AsMemory(), WebSocketMessageType.Text, true, deadline.Token);
+        // Read the wire header directly. ClientWebSocket.ReceiveAsync would silently consume a Pong.
+        var header = new byte[2];
+        await stream.ReadExactlyAsync(header, deadline.Token);
+        Assert.Equal(0x81, header[0]); // Final text frame.
+        Assert.InRange(header[1], (byte)1, (byte)125); // A small, unmasked server reply.
+        var payload = new byte[header[1]];
+        await stream.ReadExactlyAsync(payload, deadline.Token);
+        using var reply = JsonDocument.Parse(payload);
+        Assert.Equal(1, reply.RootElement.GetProperty("id").GetInt32());
+        Assert.True(reply.RootElement.TryGetProperty("result", out _));
+    }
+
     [Fact]
     public async Task InvalidJsonAndInvalidEnvelopeDoNotEndConnection()
     {

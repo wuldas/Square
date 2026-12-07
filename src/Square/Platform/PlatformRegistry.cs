@@ -28,5 +28,5 @@ public static class PlatformRegistry
     /// <exception cref="InvalidOperationException">未注册任何平台工厂。</exception>
     public static IPlatformFactory Get() =>
         _factory ?? _defaultFactory ?? throw new InvalidOperationException(
-            "No platform factory registered. Reference Square.Platform.Win32, Square.Platform.X11, Square.Platform.MacOS, or Square.Platform.Android.");
+            "No platform factory registered. Reference Square.Platform.Win32, Square.Platform.X11, Square.Platform.Wayland, Square.Platform.MacOS, or Square.Platform.Android.");
 }

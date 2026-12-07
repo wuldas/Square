@@ -271,6 +271,10 @@ dotnet run --project samples/Square.Sample/Square.Sample.csproj -c Release \
 2. 在 **Configure...** 中添加 `127.0.0.1:<DevToolsServer.Port>`。
 3. 在 Remote Target 中点击 **Inspect**。
 
+在 `Square.Sample.Vue` 和 `Square.Sample` 中，`--devtools --devtools-chrome-inspect` 可开启 **Toggle screencast** 左侧实时预览。再加 `--devtools-input` 即可在预览中点击、拖选、滚动和输入文字。应用通过 `DevToolsOptions.AllowChromeInput` 单独授权预览控制，HTTP 输入仍使用 `AllowInputInjection`。用 Elements 的选择器点击预览中的控件，可直接定位到尚未展开的节点。
+
+将鼠标停在 Elements 树的节点上，独立应用窗口会高亮对应控件。移到其他节点时高亮随之切换，移出元素树时清除。打开或关闭左侧预览都可以使用悬停高亮。
+
 端口可以使用 `Port = 0` 自动分配；多个 Square 进程应分别使用各自输出的端口配置。`--devtools` 不会自动开启 CDP，必须额外指定 `--devtools-chrome-inspect`。
 
 按需在上述命令末尾加 `--devtools-chrome-edit --devtools-chrome-console`，两个权限独立 opt-in。样式编辑只修改运行时；Console 捕获是进程级 managed 输出，可能包含应用敏感信息。
@@ -299,12 +303,13 @@ dotnet publish samples/Square.Sample/Square.Sample.csproj -c Release -f net10.0 
 | `Runtime` | `enable`、`disable`、`getProperties`、`callFunctionOn`、`releaseObject`，以及默认 execution context 事件 |
 | `DOM` | `enable`、`disable`、`getDocument`、`getFlattenedDocument`、`requestChildNodes`、`pushNodesByBackendIdsToFrontend`、`describeNode`、`getAttributes`、`getNodeForLocation`、`getBoxModel`、`getOuterHTML`、`resolveNode`；增量 child/attribute/text 事件 |
 | `CSS` | computed/matched/inline 读取，`getStyleSheetText`、`setStyleTexts`、ForNode/batch computed tracking 与 stylesheet/computed-style 事件 |
-| `Page` | `enable`、`disable`、`getFrameTree`、`getResourceTree`、`getNavigationHistory`、`getLayoutMetrics`、`captureScreenshot` |
+| `Page` | 帧信息、布局、截图，以及 `startScreencast`、`screencastFrameAck`、`stopScreencast`。每条连接按确认发送 JPEG 或 PNG，最高每秒 15 帧 |
+| `Input` | `dispatchMouseEvent`、`dispatchKeyEvent`、`insertText` |
 | `Target` | `getTargetInfo`、`setDiscoverTargets`、`setAutoAttach` |
 | `Overlay` | `enable`、`disable`、`hideHighlight`、`setInspectMode`、`highlightNode`；真实盒模型高亮、`inspectNodeRequested` 和 `inspectModeCanceled` |
 | `Log` | `enable`、`disable`、`clear` 与真实 `entryAdded`；独立 opt-in 的 managed/window 日志 |
 | 兼容空操作 | `Inspector`、`Console`、`Network` 的部分 enable/disable 和前端探测命令 |
-| `Schema` | `getDomains` 返回实际固定的 11-domain 列表，与 `/json/protocol` 共用；metadata 显式描述本子集的 commands/params/returns/events/types |
+| `Schema` | `getDomains` 与 `/json/protocol` 公布相同的域，以及各域支持的命令和事件 |
 
 Square Element Tree 映射为 Document、Element 和合成 Text，保留真实属性及 component 元数据。frontend/backend ID 按 `(DebugId, node kind)` 分别分配，不能把 native DebugId 当作 backend ID；同批次移动保留身份，删除后旧 node/object ID 失效且不复用。`getDocument` 和 `getFlattenedDocument` 隐式开启 DOM，depth 默认 `1`，`-1` 返回全部，其余必须为正整数；`describeNode` 默认 depth `0`。backend 反选先公布祖先，再返回对应 frontend ID。
 

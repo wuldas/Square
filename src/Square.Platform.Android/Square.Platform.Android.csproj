@@ -8,6 +8,7 @@
     <EnableTrimAnalyzer>true</EnableTrimAnalyzer>
     <SquareTargetPlatform>Android</SquareTargetPlatform>
     <DefineConstants>$(DefineConstants);PLATFORM_ANDROID;BACKEND_SOFTWARE</DefineConstants>
+    <DefineConstants Condition="'$(SquareEnableAndroidSkia)' == 'true'">$(DefineConstants);BACKEND_ANDROID_SKIA</DefineConstants>
   </PropertyGroup>
 
   <ItemGroup>
@@ -16,8 +17,5 @@
       <AdditionalProperties>SquareTargetPlatform=Android</AdditionalProperties>
     </ProjectReference>
     <ProjectReference Include="..\Square.Backends.Vulkan\Square.Backends.Vulkan.csproj" />
-  </ItemGroup>
-  <ItemGroup>
-    <PackageReference Include="SkiaSharp.Views" />
   </ItemGroup>
 </Project>

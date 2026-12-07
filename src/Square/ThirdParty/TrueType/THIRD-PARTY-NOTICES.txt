@@ -1,0 +1,12 @@
+TrueTypeInterpreter.cs and ControlPoint.cs are adapted from SixLabors.Fonts 1.0.1,
+commit be8883caf13f364292508274d68c39c2455ec3e2, under the Apache License 2.0.
+Copyright (c) Six Labors.
+https://github.com/SixLabors/Fonts/tree/be8883caf13f364292508274d68c39c2455ec3e2/src/SixLabors.Fonts/Tables/TrueType
+
+The interpreter incorporates code from MikePopoloski/SharpFont under the MIT license.
+Copyright (c) 2015 Michael Popoloski.
+https://github.com/MikePopoloski/SharpFont/tree/b28555e8fae94c57f1b5ccd809cdd1260f0eb55f
+
+Square differs in namespace, bounded program execution, per-size interpreter state reuse,
+managed point interpolation, distance measurement, point shifts, and grid rounding.
+The licenses are provided in LICENSE.Apache-2.0 and LICENSE.SharpFont.

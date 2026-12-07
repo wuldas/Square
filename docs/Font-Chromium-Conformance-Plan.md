@@ -196,6 +196,8 @@ font-variant-ligatures: none;
 
 ### 7.2 Square
 
+默认的 `compare` 使用字符级排版，对应 Chromium 标定关闭的字偶距和连字。加 `--shape-text` 可采集桌面 Skia 的应用整形路径，报告会保留与标定基线的差值。
+
 - 后端、DPI、最终 family/weight/style 与字体文件哈希。
 - `FontMetrics`。
 - 字符或 grapheme advance 和 ink bounds。

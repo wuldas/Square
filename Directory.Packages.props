@@ -12,11 +12,13 @@
     <PackageVersion Include="Wuldas.Square.Images" Version="$(Version)" />
     <PackageVersion Include="Wuldas.Square.Platform.Win32" Version="$(Version)" />
     <PackageVersion Include="Wuldas.Square.Platform.X11" Version="$(Version)" />
+    <PackageVersion Include="Wuldas.Square.Platform.Wayland" Version="$(Version)" />
     <PackageVersion Include="Wuldas.Square.Platform.MacOS" Version="$(Version)" />
     <PackageVersion Include="Wuldas.Square.Native.Html" Version="$(Version)" />
     <PackageVersion Include="Wuldas.Square.Hosting.Web" Version="$(Version)" />
     <PackageVersion Include="Wuldas.Square.Hosting.WebAssembly" Version="$(Version)" />
     <PackageVersion Include="AngleSharp" Version="1.8.4" />
+    <PackageVersion Include="StbImageWriteSharp" Version="1.16.7" />
     <PackageVersion Include="WebView2Aot" Version="1.5.0" />
     <PackageVersion Include="Microsoft.Web.WebView2" Version="1.0.4129.50" />
     <PackageVersion Include="DirectNAot" Version="1.6.1" />
@@ -40,7 +42,6 @@
     <PackageVersion Include="Microsoft.VisualStudio.Utilities" Version="17.13.40008" />
     <PackageVersion Include="Microsoft.VisualStudio.Telemetry" Version="17.14.2" />
     <PackageVersion Include="Silk.NET.Shaderc" Version="2.22.0" />
-    <PackageVersion Include="StbTrueTypeSharp" Version="1.26.12" />
     <PackageVersion Include="xunit" Version="2.9.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="3.1.5" />
     <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.8.1" />
@@ -60,6 +61,10 @@
     <PackageVersion Include="LibTessDotNet" Version="1.1.15" />
     <!-- Skia CPU 后端 -->
     <PackageVersion Include="SkiaSharp" Version="4.150.1" />
+    <PackageVersion Include="SkiaSharp.HarfBuzz" Version="4.150.1" />
+    <PackageVersion Include="HarfBuzzSharp" Version="14.2.1.1" />
+    <PackageVersion Include="HarfBuzzSharp.NativeAssets.Android" Version="14.2.1.1" />
+    <PackageVersion Include="HarfBuzzSharp.NativeAssets.Linux" Version="14.2.1.1" />
     <PackageVersion Include="SkiaSharp.Views" Version="4.150.1" />
     <PackageVersion Include="SkiaSharp.NativeAssets.Win32" Version="4.150.1" />
     <PackageVersion Include="SkiaSharp.NativeAssets.Linux" Version="4.150.1" />

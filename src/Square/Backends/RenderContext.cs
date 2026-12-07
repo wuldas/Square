@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Square.Graphics;
+using Square.Text;
 using Square.Text.Glyph;
 
 namespace Square.Backends;
@@ -218,11 +219,10 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
             RasterizeTransformedRect(rect, ClipRect(TransformRect(rect)), brush, inverse);
             return;
         }
-        var inverseAxisAligned = Matrix3x2.Invert(_currentTransform, out var value) ? value : Matrix3x2.Identity;
         var clipped = ClipRect(TransformRect(rect));
         if (clipped.IsEmpty) return;
         if (brush is SolidColorBrush solid) BlendRect(clipped, solid.Color);
-        else BlendBrush(clipped, brush, inverseAxisAligned);
+        else BlendBrush(clipped, brush, Matrix3x2.Invert(_currentTransform, out var value) ? value : Matrix3x2.Identity);
     }
 
     private void RasterizeTransformedRect(Rect source, Rect bounds, Brush brush, Matrix3x2 inverse)
@@ -256,6 +256,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         {
             // 纯色：颜色与逆矩阵分量在循环外解析；每行只算 y 采样项，列方向逐步推进 x 采样点。
             var color = solid.Color;
+            var canBlendSpan = !_hasGeometryClip && _coverageRecorder == null;
             for (var y = y0; y < y1; y++)
             {
                 var topRowX = (y + 0.25f) * m21;
@@ -292,6 +293,14 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
                 {
                     if (x >= interiorStart && x < interiorEnd)
                     {
+                        // Both ends inside a rectangular clip imply every center in the span is visible.
+                        if (x == interiorStart && canBlendSpan && IsPointVisible(x + 0.5f, y + 0.5f) &&
+                            IsPointVisible(interiorEnd - 0.5f, y + 0.5f))
+                        {
+                            BlendSolidSpan(y, x, interiorEnd, color);
+                            x = interiorEnd - 1;
+                            continue;
+                        }
                         BlendPixelCoverage(x, y, color, 4, 4);
                         continue;
                     }
@@ -513,37 +522,12 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
             return true;
         }
 
-        var srcBlue = blue * alpha;
-        var srcGreen = green * alpha;
-        var srcRed = red * alpha;
         var rowStart = x0 * 4;
-        var rowEnd = x1 * 4;
+        var rowLength = (x1 - x0) * 4;
         for (var y = y0; y < y1; y++)
         {
-            var row = _surface.GetRowSpan(y);
-            for (var offset = rowStart; offset < rowEnd; offset += 4)
-            {
-                var destinationAlpha = row[offset + 3];
-                if (destinationAlpha == 0)
-                {
-                    // outA=alpha，通道=(c*alpha+0)/alpha=c：直接写原色与量化 alpha（整除精确）。
-                    row[offset] = blue;
-                    row[offset + 1] = green;
-                    row[offset + 2] = red;
-                    row[offset + 3] = alpha;
-                    continue;
-                }
-                if (destinationAlpha == 255)
-                {
-                    // outA=255；((row*255)*invA)/255 == row*invA（精确），每次混合只余一次乘一除。
-                    row[offset] = (byte)((srcBlue + row[offset] * inverseAlpha) / 255);
-                    row[offset + 1] = (byte)((srcGreen + row[offset + 1] * inverseAlpha) / 255);
-                    row[offset + 2] = (byte)((srcRed + row[offset + 2] * inverseAlpha) / 255);
-                    row[offset + 3] = 255;
-                    continue;
-                }
-                BlendStraightBitmapPixel(row, offset, blue, green, red, alpha);
-            }
+            var row = _surface.GetRowSpan(y).Slice(rowStart, rowLength);
+            BlendSolidRowCore(row, blue, green, red, alpha, groupOpacity: true);
         }
         return true;
     }
@@ -724,8 +708,55 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
     {
         if (brush is not SolidColorBrush sc) return;
         if (string.IsNullOrEmpty(text.Text)) return;
+        if (OpenTypeTextLayoutProvider.GetParagraph(text) is { } paragraph)
+        {
+            if (!Matrix3x2.Invert(_currentTransform, out var inverse)) return;
+            var y = paragraph.SnapOriginY(origin.Y, _dpiScale);
+            var scale = Math.Max(GetTransformScaleX(), GetTransformScaleY());
+            // Extreme zoom can be sampled from the normal DPI mask without allocating a viewport-sized glyph.
+            var rasterScale = text.Font.Size * scale <= 2048 ? scale : _dpiScale;
+            var direct = _currentTransform.M12 == 0 && _currentTransform.M21 == 0 &&
+                _currentTransform.M11 == rasterScale && _currentTransform.M22 == rasterScale;
+            var size = Math.Max(1, text.Font.Size) * rasterScale;
+            var gammaBucket = GlyphMaskGamma.GetBucket(brush);
+            foreach (var positioned in paragraph.Glyphs)
+            {
+                var pen = new Point(origin.X + positioned.Origin.X, y + positioned.Origin.Y);
+                var subpixelX = 0f;
+                var pixel = direct ? OpenTypeTextLayoutProvider.GetMaskPosition(TransformPoint(pen), out subpixelX) : default;
+                var glyph = OpenTypeTextLayoutProvider.Shared.Rasterize(positioned.Face, positioned.Index, size, subpixelX, gammaBucket);
+                if (glyph is not { Width: > 0, Height: > 0 }) continue;
+                if (direct) DrawSubpixelGlyph(glyph, pixel.X + glyph.OffsetX, (int)pixel.Y + glyph.OffsetY, sc.Color);
+                else DrawTransformedGlyph(glyph, pen, rasterScale, inverse, sc.Color);
+            }
+            foreach (var rect in text.GetDecorationRects(origin)) FillRect(rect, brush);
+            return;
+        }
         RenderText(text, TransformPoint(origin), sc.Color);
         RenderTextDecorations(text, TransformPoint(origin), sc.Color);
+    }
+
+    private void DrawTransformedGlyph(RasterizedGlyph glyph, Point pen, float scale, Matrix3x2 inverse, Color color)
+    {
+        var left = pen.X + glyph.OffsetX / scale;
+        var top = pen.Y + glyph.OffsetY / scale;
+        var bounds = ClipRect(TransformRect(new Rect(left - 0.5f / scale, top - 0.5f / scale,
+            (glyph.Width + 1) / scale, (glyph.Height + 1) / scale)));
+        for (var y = (int)MathF.Floor(bounds.Top); y < bounds.Bottom; y++)
+        for (var x = (int)MathF.Floor(bounds.Left); x < bounds.Right; x++)
+        {
+            var point = TransformPoint(inverse, x + 0.5f, y + 0.5f);
+            var u = (point.X - left) * scale - 0.5f;
+            var v = (point.Y - top) * scale - 0.5f;
+            var column = (int)MathF.Floor(u);
+            var row = (int)MathF.Floor(v);
+            var upper = float.Lerp(Sample(column, row), Sample(column + 1, row), u - column);
+            var lower = float.Lerp(Sample(column, row + 1), Sample(column + 1, row + 1), u - column);
+            BlendPixelCoverage(x, y, color, (byte)MathF.Round(float.Lerp(upper, lower, v - row)));
+        }
+
+        byte Sample(int column, int row) => (uint)column < (uint)glyph.Width && (uint)row < (uint)glyph.Height
+            ? glyph.Coverage[row * glyph.Stride + column] : (byte)0;
     }
 
     public void DrawImage(Image image, Rect dest, Rect? source = null)
@@ -1064,7 +1095,10 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         }
     }
 
-    private static void BlendSolidRow(Span<byte> row, byte blue, byte green, byte red, byte alpha)
+    private static void BlendSolidRow(Span<byte> row, byte blue, byte green, byte red, byte alpha) =>
+        BlendSolidRowCore(row, blue, green, red, alpha, groupOpacity: false);
+
+    private static void BlendSolidRowCore(Span<byte> row, byte blue, byte green, byte red, byte alpha, bool groupOpacity)
     {
         var offset = 0;
         if (Vector.IsHardwareAccelerated && row.Length >= Vector<byte>.Count)
@@ -1074,7 +1108,8 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
             Vector.Widen(source, out var sourceLow, out var sourceHigh);
             var sourceAlpha = new Vector<ushort>(alpha);
             var inverseAlpha = new Vector<ushort>((ushort)(255 - alpha));
-            var rounding = new Vector<ushort>(127);
+            // Layer composition truncates opaque channels. A normal solid fill rounds them.
+            var rounding = new Vector<ushort>((ushort)(groupOpacity ? 0 : 127));
             sourceLow = sourceLow * sourceAlpha + rounding;
             sourceHigh = sourceHigh * sourceAlpha + rounding;
             for (; offset <= row.Length - Vector<byte>.Count; offset += Vector<byte>.Count)
@@ -1082,7 +1117,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
                 var destination = new Vector<byte>(row.Slice(offset, Vector<byte>.Count));
                 if (!Vector.EqualsAll(Vector.AsVectorUInt32(destination) & alphaMask, alphaMask))
                 {
-                    BlendSolidRowScalar(row.Slice(offset, Vector<byte>.Count), blue, green, red, alpha);
+                    BlendSolidRowScalar(row.Slice(offset, Vector<byte>.Count), blue, green, red, alpha, groupOpacity);
                     continue;
                 }
                 Vector.Widen(destination, out var low, out var high);
@@ -1094,11 +1129,17 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
                 Vector.Narrow(low, high).CopyTo(row.Slice(offset, Vector<byte>.Count));
             }
         }
-        BlendSolidRowScalar(row[offset..], blue, green, red, alpha);
+        BlendSolidRowScalar(row[offset..], blue, green, red, alpha, groupOpacity);
     }
 
-    private static void BlendSolidRowScalar(Span<byte> row, byte blue, byte green, byte red, byte alpha)
+    private static void BlendSolidRowScalar(Span<byte> row, byte blue, byte green, byte red, byte alpha, bool groupOpacity)
     {
+        if (groupOpacity)
+        {
+            for (var i = 0; i < row.Length; i += 4)
+                BlendStraightBitmapPixel(row, i, blue, green, red, alpha);
+            return;
+        }
         var inverseAlpha = 255 - alpha;
         var offset = 0;
         for (; offset < row.Length; offset += 4)
@@ -1212,7 +1253,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
                 while (visibleEnd > visibleStart && visibleEnd - 1 + .5f >= singleClip.Bounds.Right) visibleEnd--;
                 if (scanline.TryGetSpans(y, visibleStart, visibleEnd, singleClip.PolygonInverse, out var spans))
                 {
-                    foreach (var span in spans) BlendGradientSpan(y, span.Start, span.End, color);
+                    foreach (var span in spans) BlendSolidSpan(y, span.Start, span.End, color);
                     continue;
                 }
             }
@@ -1221,7 +1262,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         }
     }
 
-    private void BlendGradientSpan(int y, int start, int end, Color color)
+    private void BlendSolidSpan(int y, int start, int end, Color color)
     {
         color = ApplyOpacity(color);
         var alpha = color.A;
@@ -2748,9 +2789,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         for (var lineIndex = 0; lineIndex < lines.Count; lineIndex++)
         {
             var line = lines[lineIndex];
-            var indent = textLayout.GetLineIndent(lineIndex);
-            var x = (int)Math.Round(origin.X + indent +
-                GetTextAlignmentOffset(textLayout, line.Width + indent));
+            var x = (int)Math.Round(textLayout.GetLineOriginX(origin.X, lineIndex, line.Width));
             var y = (int)Math.Round(origin.Y + lineIndex * lineHeight);
             foreach (var rune in textLayout.EnumerateVisualRunes(line))
             {
@@ -2769,15 +2808,13 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         var descent = textLayout.UsesNaturalLineHeight
             ? (int)MathF.Ceiling(TextMetrics.GetFontMetrics(physicalFont).Descent) : 0;
         // Match measurement in logical coordinates; scale only glyph rasterization and placement.
-        var lines = TextWrapping.Wrap(textLayout.Text, textLayout.MaxSize.Width, (_, rune) =>
-            TextLayout.MeasureRuneAdvance(rune, textLayout.Font), textLayout.WrappingOptions);
+        var lines = textLayout.GetPortableVisualLines();
         var smallText = textLayout.Font.Size <= SmallTextMaxSize;
 
         for (var lineIndex = 0; lineIndex < lines.Count; lineIndex++)
         {
             var line = lines[lineIndex];
-            var indent = textLayout.GetLineIndent(lineIndex);
-            var x = origin.X + (indent + GetTextAlignmentOffset(textLayout, line.Width + indent)) * _dpiScale;
+            var x = origin.X + textLayout.GetLineOriginX(0, lineIndex, line.Width) * _dpiScale;
             // Anchor small text as a run so moving it preserves the gaps between glyphs.
             if (smallText) x = MathF.Floor(x + 0.5f);
             // Snap the shared baseline before adding glyph bearings: at a half pixel,
@@ -2791,7 +2828,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
                 var bottom = (int)MathF.Ceiling(lineTop + lineHeight - 0.5f);
                 baselineY = Math.Min(baselineY, bottom - descent);
             }
-            foreach (var visualRune in textLayout.EnumerateVisualRunes(line))
+            foreach (var visualRune in line.Runes)
             {
                 var rune = visualRune.Glyph;
                 var advance = visualRune.Advance * _dpiScale;
@@ -2861,17 +2898,6 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         var scaled = ScaleTextLayout(textLayout);
         foreach (var rect in scaled.GetDecorationRects(origin))
             BlendRect(rect, color);
-    }
-
-    private static float GetTextAlignmentOffset(TextLayout text, float lineWidth)
-    {
-        if (!float.IsFinite(text.MaxSize.Width) || text.MaxSize.Width <= lineWidth) return 0;
-        return text.Alignment switch
-        {
-            TextAlignment.Center => (text.MaxSize.Width - lineWidth) / 2f,
-            TextAlignment.Right => text.MaxSize.Width - lineWidth,
-            _ => 0
-        };
     }
 
     private void DrawGlyph(char c, int x, int y, int pixelSize, Color color)

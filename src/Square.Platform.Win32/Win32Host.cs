@@ -17,6 +17,8 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
     private readonly int _width;
     private readonly int _height;
     private readonly string _renderBackend;
+    private readonly bool _isSoftwareBackend;
+    private readonly bool _bufferSoftwarePaint;
     private readonly SoftwareRenderSurfaceKind _softwareSurfaceKind;
     private readonly TitleStyle _titleStyle;
     private readonly BorderStyle _borderStyle;
@@ -34,6 +36,10 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
     private AppWindowState _state = AppWindowState.Normal;
     private bool _closed;
     private bool _skipPointerCapture;
+    private bool _inSizeMove;
+    private bool _resizePending;
+    private bool _inPaint;
+    private bool _framePainted;
     private IntPtr _frameTimer;
     private double _nextFrameTimestamp;
     private int _wakePending;
@@ -112,6 +118,8 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
         _width = info.Width;
         _height = info.Height;
         _renderBackend = info.RenderBackend;
+        _isSoftwareBackend = string.Equals(_renderBackend, "Software", StringComparison.OrdinalIgnoreCase);
+        _bufferSoftwarePaint = _isSoftwareBackend && info.SoftwareDoubleBufferingEnabled;
         _softwareSurfaceKind = info.SoftwareSurface;
         _titleStyle = info.TitleStyle;
         _borderStyle = info.BorderStyle;
@@ -135,7 +143,6 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
             var wc = new Win32Api.WNDCLASSEX
             {
                 cbSize = System.Runtime.InteropServices.Marshal.SizeOf<Win32Api.WNDCLASSEX>(),
-                style = Win32Api.CS_HREDRAW | Win32Api.CS_VREDRAW,
                 lpfnWndProc = System.Runtime.InteropServices.Marshal.GetFunctionPointerForDelegate(s_wndProc),
                 hInstance = Win32Api.GetModuleHandle(null),
                 hCursor = Win32Api.LoadCursor(IntPtr.Zero, new IntPtr(Win32Api.IDC_ARROW)),
@@ -152,7 +159,7 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
         try
         {
             _hwnd = Win32Api.CreateWindowEx(
-                0, "SquareWindow", _title,
+                _bufferSoftwarePaint ? Win32Api.WS_EX_COMPOSITED : 0, "SquareWindow", _title,
                 CreateWindowStyle(),
                 100, 100, _width, _height,
                 _ownerHandle, IntPtr.Zero, Win32Api.GetModuleHandle(null), IntPtr.Zero);
@@ -312,12 +319,11 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
     {
         if (_renderContext != null) return _renderContext;
         var factory = RenderBackendRegistry.Get(_renderBackend);
-        if (string.Equals(_renderBackend, "Software", StringComparison.OrdinalIgnoreCase)
-            && _softwareSurfaceKind == SoftwareRenderSurfaceKind.Auto)
+        if (_isSoftwareBackend && _softwareSurfaceKind == SoftwareRenderSurfaceKind.Auto)
         {
             var width = Math.Max(1, (int)MathF.Ceiling(_clientSize.Width * _dpiScale));
             var height = Math.Max(1, (int)MathF.Ceiling(_clientSize.Height * _dpiScale));
-            _softwareSurface = new Win32DibSoftwareRenderSurface(() => _hwnd, width, height, CompleteSoftwarePresent);
+            _softwareSurface = new Win32DibSoftwareRenderSurface(width, height, PresentRetainedFrame);
         }
         _renderContext = factory.CreateContext(new RenderContextCreateInfo
         {
@@ -334,51 +340,69 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
     }
 
     private void PresentFrame(Bitmap bitmap, IReadOnlyList<Rect>? dirtyRects)
-        => PresentFrameCore(bitmap, dirtyRects, waitForComposition: true);
-
-    private void PresentFrameCore(Bitmap bitmap, IReadOnlyList<Rect>? dirtyRects, bool waitForComposition)
     {
         if (_hwnd == IntPtr.Zero || dirtyRects is { Count: 0 }) return;
         _lastFrame = bitmap;
-        var dibReady = EnsurePresentResources(bitmap);
-        if (dibReady) CopyFrameToPresentDib(bitmap, dirtyRects);
+        if (EnsurePresentResources(bitmap)) CopyFrameToPresentDib(bitmap, dirtyRects);
+        PresentRetainedFrame(dirtyRects);
+    }
+
+    private void PresentRetainedFrame(IReadOnlyList<Rect>? dirtyRects)
+    {
+        if (_hwnd == IntPtr.Zero || dirtyRects is { Count: 0 }) return;
+        var width = _softwareSurface?.Width ?? _lastFrame!.Width;
+        var height = _softwareSurface?.Height ?? _lastFrame!.Height;
+        var bounds = GetPresentBounds(dirtyRects, width, height);
+        if (bounds.Width <= 0 || bounds.Height <= 0) return;
+        if (_presentPixelsHandle.IsAllocated) // StretchDIBits scales the fallback to the client.
+            bounds = new Win32Api.RECT { Right = (int)_physicalClientSize.Width, Bottom = (int)_physicalClientSize.Height };
+
+        if (_bufferSoftwarePaint)
+        {
+            // WS_EX_COMPOSITED publishes the buffered client after WM_PAINT returns. A resize
+            // inside WM_PAINT can invalidate more pixels for the next paint without re-entering it.
+            if (!Win32Api.InvalidateRect(_hwnd, in bounds, false) || _inPaint ||
+                _state == AppWindowState.Minimized || !Win32Api.IsWindowVisible(_hwnd)) return;
+            _framePainted = false;
+            if (Win32Api.UpdateWindow(_hwnd) && _framePainted) CompleteSoftwarePresent();
+            return;
+        }
+
         var destinationDc = Win32Api.GetDC(_hwnd);
-        var submitted = false;
-        try
+        if (destinationDc == IntPtr.Zero) return;
+        bool submitted;
+        try { submitted = PaintRetainedFrame(destinationDc, bounds); }
+        finally { Win32Api.ReleaseDC(_hwnd, destinationDc); }
+        if (submitted && _isSoftwareBackend && _state != AppWindowState.Minimized && Win32Api.IsWindowVisible(_hwnd))
+            CompleteSoftwarePresent();
+    }
+
+    private bool PaintRetainedFrame(IntPtr dc, Win32Api.RECT bounds)
+    {
+        if (dc == IntPtr.Zero) return false;
+        bool submitted;
+        if (_presentPixelsHandle.IsAllocated && _lastFrame is { } bitmap)
         {
-            if (destinationDc != IntPtr.Zero)
-            {
-                if (dibReady) submitted = BlitPresentDib(destinationDc, dirtyRects);
-                else
-                {
-                    // Preserve the top-down StretchDIBits full-buffer fallback.
-                    submitted = Win32Api.StretchDIBits(
-                        destinationDc,
-                        0, 0, (int)_physicalClientSize.Width, (int)_physicalClientSize.Height,
-                        0, 0, bitmap.Width, bitmap.Height,
-                        _presentPixelsHandle.AddrOfPinnedObject(), ref _presentInfo,
-                        Win32Api.DIB_RGB_COLORS, Win32Api.SRCCOPY) > 0;
-                }
-            }
+            submitted = Win32Api.StretchDIBits(dc, 0, 0, (int)_physicalClientSize.Width, (int)_physicalClientSize.Height,
+                0, 0, bitmap.Width, bitmap.Height, _presentPixelsHandle.AddrOfPinnedObject(), ref _presentInfo,
+                Win32Api.DIB_RGB_COLORS, Win32Api.SRCCOPY) > 0;
         }
-        finally
+        else
         {
-            if (destinationDc != IntPtr.Zero)
-            {
-                // Both cached DIB and pinned bitmap memory return to CPU ownership here.
-                submitted &= Win32Api.GdiFlush();
-                Win32Api.ReleaseDC(_hwnd, destinationDc);
-            }
+            var source = _softwareSurface?.MemoryDc ?? _presentMemoryDc;
+            bounds.Right = Math.Min(bounds.Right, _softwareSurface?.Width ?? _presentWidth);
+            bounds.Bottom = Math.Min(bounds.Bottom, _softwareSurface?.Height ?? _presentHeight);
+            if (source == IntPtr.Zero || bounds.Width <= 0 || bounds.Height <= 0) return false;
+            submitted = Win32Api.BitBlt(dc, bounds.Left, bounds.Top, bounds.Width, bounds.Height,
+                source, bounds.Left, bounds.Top, Win32Api.SRCCOPY);
         }
-        if (submitted && waitForComposition) CompleteSoftwarePresent();
+        // Finish all queued reads before the CPU can overwrite the retained frame.
+        return Win32Api.GdiFlush() && submitted;
     }
 
     private void CompleteSoftwarePresent()
     {
-        if (!string.Equals(_renderBackend, "Software", StringComparison.OrdinalIgnoreCase) ||
-            _hwnd == IntPtr.Zero || _state == AppWindowState.Minimized || !Win32Api.IsWindowVisible(_hwnd)) return;
-        // Best-effort DWM backpressure after GDI completion; this is not an atomic GDI page flip.
-        // Keep the existing advance-before-Tick deadline; do not add another whole-frame timer delay.
+        // Both software presentation modes use the same compositor pacing after the GDI handoff.
         var started = Stopwatch.GetTimestamp();
         var result = Win32Api.DwmFlush();
         _softwareDwmFlushLastTicks = Stopwatch.GetTimestamp() - started;
@@ -492,52 +516,44 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
 
         foreach (var dirtyRect in dirtyRects)
         {
-            if (!TryClipPresentRect(dirtyRect, out var left, out var top, out var width, out var height))
-                continue;
-            var bytesPerRow = width * 4;
-            for (var y = top; y < top + height; y++)
+            var clipped = ClipPresentRect(dirtyRect, bitmap.Width, bitmap.Height);
+            if (clipped.Width <= 0 || clipped.Height <= 0) continue;
+            var bytesPerRow = clipped.Width * 4;
+            for (var y = clipped.Top; y < clipped.Bottom; y++)
             {
-                var sourceOffset = y * bitmap.Stride + left * 4;
+                var sourceOffset = y * bitmap.Stride + clipped.Left * 4;
                 var destination = IntPtr.Add(_presentBits, sourceOffset);
                 Marshal.Copy(bitmap.Pixels, sourceOffset, destination, bytesPerRow);
             }
         }
     }
 
-    private bool BlitPresentDib(IntPtr destinationDc, IReadOnlyList<Rect>? dirtyRects)
+    private static Win32Api.RECT GetPresentBounds(IReadOnlyList<Rect>? dirtyRects, int width, int height)
     {
-        var left = 0;
-        var top = 0;
-        var right = _presentWidth;
-        var bottom = _presentHeight;
-        if (dirtyRects != null)
+        if (dirtyRects == null) return new Win32Api.RECT { Right = width, Bottom = height };
+        var bounds = new Win32Api.RECT { Left = width, Top = height };
+        foreach (var dirtyRect in dirtyRects)
         {
-            left = _presentWidth;
-            top = _presentHeight;
-            right = bottom = 0;
-            foreach (var dirtyRect in dirtyRects)
-            {
-                if (!TryClipPresentRect(dirtyRect, out var x, out var y, out var width, out var height)) continue;
-                left = Math.Min(left, x);
-                top = Math.Min(top, y);
-                right = Math.Max(right, x + width);
-                bottom = Math.Max(bottom, y + height);
-            }
+            var clipped = ClipPresentRect(dirtyRect, width, height);
+            if (clipped.Width <= 0 || clipped.Height <= 0) continue;
+            bounds.Left = Math.Min(bounds.Left, clipped.Left);
+            bounds.Top = Math.Min(bounds.Top, clipped.Top);
+            bounds.Right = Math.Max(bounds.Right, clipped.Right);
+            bounds.Bottom = Math.Max(bounds.Bottom, clipped.Bottom);
         }
-        if (right <= left || bottom <= top) return false;
-        return Win32Api.BitBlt(destinationDc, left, top, right - left, bottom - top,
-            _presentMemoryDc, left, top, Win32Api.SRCCOPY);
+        return bounds;
     }
 
-    private bool TryClipPresentRect(Rect rect, out int left, out int top, out int width, out int height)
+    private static Win32Api.RECT ClipPresentRect(Rect rect, int width, int height)
     {
-        left = Math.Clamp((int)MathF.Floor(rect.Left), 0, _presentWidth);
-        top = Math.Clamp((int)MathF.Floor(rect.Top), 0, _presentHeight);
-        var right = Math.Clamp((int)MathF.Ceiling(rect.Right), left, _presentWidth);
-        var bottom = Math.Clamp((int)MathF.Ceiling(rect.Bottom), top, _presentHeight);
-        width = right - left;
-        height = bottom - top;
-        return width > 0 && height > 0;
+        if (rect.IsEmpty) return default;
+        return new Win32Api.RECT
+        {
+            Left = Math.Clamp((int)MathF.Floor(rect.Left), 0, width),
+            Top = Math.Clamp((int)MathF.Floor(rect.Top), 0, height),
+            Right = Math.Clamp((int)MathF.Ceiling(rect.Right), 0, width),
+            Bottom = Math.Clamp((int)MathF.Ceiling(rect.Bottom), 0, height)
+        };
     }
 
     public void Wake()
@@ -662,6 +678,7 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
                 break;
             case Win32Api.WM_NCCALCSIZE:
                 if (host._titleStyle == TitleStyle.Custom)
+                    // Keep client pixels aligned to the new top-left until the resize frame is ready.
                     return IntPtr.Zero;
                 break;
             case Win32Api.WM_NCPAINT:
@@ -680,6 +697,13 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
                     host._state != AppWindowState.Maximized)
                     return host.HitTestResizeBorder(hWnd, lParam);
                 break;
+            case Win32Api.WM_ENTERSIZEMOVE:
+                host._inSizeMove = true;
+                return IntPtr.Zero;
+            case Win32Api.WM_EXITSIZEMOVE:
+                host._inSizeMove = false;
+                if (host._resizePending) host.RefreshClientMetrics(hWnd, host._dpiScale);
+                return IntPtr.Zero;
             case Win32Api.WM_SIZE:
                 var state = wParam.ToInt32() switch
                 {
@@ -688,9 +712,17 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
                     _ => AppWindowState.Normal
                 };
                 host.UpdateState(state);
-                host.UpdateWindowFrameAppearance(state);
                 if (host._running && !host._applyingDpiChange && state != AppWindowState.Minimized)
-                    host.RefreshClientMetrics(hWnd, host._dpiScale);
+                {
+                    if (host._inSizeMove && state == AppWindowState.Normal)
+                    {
+                        // USER32 owns the message loop during a drag. WM_PAINT coalesces sizes
+                        // and arrives after Windows has positioned the client at its new origin.
+                        host._resizePending = true;
+                        Win32Api.InvalidateRect(hWnd, IntPtr.Zero, false);
+                    }
+                    else host.RefreshClientMetrics(hWnd, host._dpiScale);
+                }
                 break;
             case Win32Api.WM_DPICHANGED:
             {
@@ -797,18 +829,17 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
             case Win32Api.WM_PAINT:
             {
                 var paint = new Win32Api.PAINTSTRUCT();
+                host._inPaint = true;
                 var paintDc = Win32Api.BeginPaint(hWnd, ref paint);
                 try
                 {
-                    if (paintDc != IntPtr.Zero && host._softwareSurface != null)
+                    if (host._resizePending && host.RefreshClientMetrics(hWnd, host._dpiScale) && !host._bufferSoftwarePaint)
+                        return IntPtr.Zero; // SizeChanged has already presented the new frame.
+                    if (host._softwareSurface != null || host._lastFrame != null)
                     {
-                        host._softwareSurface.Repaint(paintDc, paint.rcPaint);
+                        host._framePainted = host.PaintRetainedFrame(paintDc, paint.rcPaint);
                     }
-                    else if (host._lastFrame != null)
-                    {
-                        host.PresentFrameCore(host._lastFrame, null, waitForComposition: false);
-                    }
-                    else
+                    else if (Win32Api.IsWindowVisible(hWnd))
                     {
                         host.RenderRequested?.Invoke();
                     }
@@ -816,6 +847,7 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
                 finally
                 {
                     Win32Api.EndPaint(hWnd, ref paint);
+                    host._inPaint = false;
                 }
             }
                 return IntPtr.Zero;
@@ -1036,11 +1068,12 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
     private static int ToPhysical(int logicalValue, float dpiScale)
         => Math.Max(1, (int)MathF.Round(logicalValue * dpiScale));
 
-    private void RefreshClientMetrics(IntPtr hWnd, float dpiScale)
+    private bool RefreshClientMetrics(IntPtr hWnd, float dpiScale)
     {
-        if (!Win32Api.GetClientRect(hWnd, out var rect)) return;
+        _resizePending = false;
+        if (_state == AppWindowState.Minimized || !Win32Api.GetClientRect(hWnd, out var rect)) return false;
         var physicalSize = new Size(rect.Width, rect.Height);
-        if (physicalSize == _physicalClientSize && dpiScale == _dpiScale) return;
+        if (physicalSize == _physicalClientSize && dpiScale == _dpiScale) return false;
         _dpiScale = dpiScale;
         UpdateClientSize(rect);
         if (_renderContext is IDpiResizableRenderContext dpiResizable)
@@ -1048,6 +1081,7 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
         else if (_renderContext is IResizableRenderContext resizable)
             resizable.Resize(_clientSize);
         SizeChanged?.Invoke(_clientSize);
+        return true;
     }
 
     private void UpdateClientSize(Win32Api.RECT rect)
@@ -1066,6 +1100,7 @@ internal sealed class Win32Host : IPlatformHost, IPlatformNativeWindow, IPlatfor
     {
         if (_state == state) return;
         _state = state;
+        UpdateWindowFrameAppearance(state);
         if (state == AppWindowState.Minimized) StopFrameTimer();
         else _nextFrameTimestamp = Stopwatch.GetTimestamp() + FramePeriodTicks;
         StateChanged?.Invoke(state);

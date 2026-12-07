@@ -114,7 +114,7 @@ internal sealed class App : Application
     }
 }
 
-// One 900x1240-client window holding the shared workload, matching CssAnimationPerfPage.sqv:
+// One 1440x1240-client window holding the shared workload, matching CssAnimationPerfPage.sqv:
 //   group 1 (red #ef4444):   transform-only; 240 boxes, each three nested 30x30 layers
 //                            animating translate 0->36->0, rotate 0->180->360deg and
 //                            scale 0.6->1.4->0.6 around each layer's center
@@ -141,7 +141,7 @@ internal sealed class BenchmarkWindow : Window
     private const double LoopSeconds = 6.0;
     private const int BoxesPerGroup = 240;
 
-    private const double ClientWidth = 900.0;
+    private const double ClientWidth = 1440.0;
     private const double ClientHeight = 1240.0;
 
     private const double BoxWidth = 30.0;
@@ -177,6 +177,9 @@ internal sealed class BenchmarkWindow : Window
     private readonly ScaleTransform[] _scales = new ScaleTransform[BoxesPerGroup];
     private readonly Border[] _fades = new Border[BoxesPerGroup];
     private readonly Border[] _wobbles = new Border[BoxesPerGroup];
+    private readonly WrapPanel _mutationGrid = new() { Orientation = Orientation.Horizontal };
+    private static readonly IBrush MutationBrush = new SolidColorBrush(Color.FromRgb(0x10, 0xB9, 0x81));
+    private int _elementsAdded, _elementsRemoved, _mutationStartCount;
 
     private TimeSpan _measureStart;
     private TimeSpan _cpuStart;
@@ -294,7 +297,7 @@ internal sealed class BenchmarkWindow : Window
         });
         heading.Children.Add(new TextBlock
         {
-            Text = "240 方块 × 3 组 · 6 秒循环 · 目标 60 FPS",
+            Text = "240 方块 × 3 组动画 · 逐帧增删 · 目标 60 FPS",
             Foreground = TextBrush,
             TextWrapping = TextWrapping.Wrap
         });
@@ -310,6 +313,7 @@ internal sealed class BenchmarkWindow : Window
         root.Children.Add(CreateCard("transform：不触发布局（推荐）", transformGrid));
         root.Children.Add(CreateCard("opacity：只触发合成与重绘", fadeGrid));
         root.Children.Add(CreateCard("width：每帧触发布局（最贵）", wobbleGrid));
+        root.Children.Add(CreateCard("元素增删（每帧一个，宽 4 px）", _mutationGrid));
         return root;
     }
 
@@ -355,6 +359,7 @@ internal sealed class BenchmarkWindow : Window
                 _cpuStart = _process.TotalProcessorTime;
                 _startedUtc = DateTime.UtcNow;
                 _frames = 0;
+                _mutationStartCount = _mutationGrid.Children.Count;
                 SampleMemory(now);
             }
 
@@ -375,9 +380,28 @@ internal sealed class BenchmarkWindow : Window
         RequestAnimationFrame(OnFrame);
     }
 
+    private void UpdateMutationGrid(bool add)
+    {
+        if (add)
+        {
+            _mutationGrid.Children.Add(new Border
+            {
+                Width = 4, Height = BoxHeight, Background = MutationBrush,
+                Margin = new Thickness(0, 0, 0, BoxMarginBottom)
+            });
+            if (_measuring) _elementsAdded++;
+        }
+        else if (_mutationGrid.Children.Count > 0)
+        {
+            _mutationGrid.Children.RemoveAt(_mutationGrid.Children.Count - 1);
+            if (_measuring) _elementsRemoved++;
+        }
+    }
+
     private void Animate(TimeSpan time)
     {
         double phase = time.TotalSeconds % LoopSeconds / LoopSeconds; // 0..1 over the 6s loop
+        UpdateMutationGrid(phase < 0.5);
         double triangle = phase <= 0.5 ? phase * 2.0 : 2.0 - phase * 2.0; // 0 -> 1 -> 0
         double shift = ShiftMax * triangle; // 0 -> 36 -> 0 px
         double spin = 360.0 * phase; // 0 -> 180 -> 360 deg over a full loop
@@ -424,6 +448,11 @@ internal sealed class BenchmarkWindow : Window
             writer.WriteString("target", $"Avalonia {(RuntimeFeature.IsDynamicCodeSupported ? "JIT" : "NativeAOT")}");
             writer.WriteNumber("seconds", measured);
             writer.WriteNumber("frames", _frames);
+            writer.WriteNumber("animationFrames", _frames);
+            writer.WriteNumber("elementsAdded", _elementsAdded);
+            writer.WriteNumber("elementsRemoved", _elementsRemoved);
+            writer.WriteNumber("mutationStartCount", _mutationStartCount);
+            writer.WriteNumber("mutationEndCount", _mutationGrid.Children.Count);
             writer.WriteNumber("fps", fps);
             writer.WriteString("fpsDefinition", "TopLevel.RequestAnimationFrame callback count over the measured wall window; Avalonia 11.3 exposes no public presented-frame/scanout counter, so this is callback FPS, not present telemetry");
             writer.WriteNumber("cpuSeconds", cpuSeconds);

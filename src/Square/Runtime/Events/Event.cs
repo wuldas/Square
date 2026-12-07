@@ -193,6 +193,8 @@ public sealed class PointerEvent : Event
     public int Button { get; }
     /// <summary>是否为主指针。</summary>
     public bool IsPrimary { get; }
+    /// <summary>触发单击时的修饰键状态。</summary>
+    public Square.Platform.KeyModifiers Modifiers { get; internal init; }
 }
 
 /// <summary>键盘事件（Square 对齐 DOM KeyboardEvent 的最小实现）。</summary>
@@ -211,6 +213,8 @@ public sealed class KeyboardEvent : Event
 
     /// <summary>键码。</summary>
     public int KeyCode { get; }
+    /// <summary>是否为按键自动重复。</summary>
+    public bool Repeat { get; internal init; }
     /// <summary>是否按下 Shift 键。</summary>
     public bool ShiftKey { get; }
     /// <summary>是否按下 Control 键。</summary>

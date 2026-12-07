@@ -79,7 +79,8 @@ internal sealed unsafe class DirectWriteTextLayoutProvider : ITextLayoutProvider
         TextLayout layout,
         ID2D1RenderTarget target,
         Point origin,
-        ID2D1Brush brush)
+        ID2D1Brush brush,
+        bool atBaseline = false)
     {
         if (!CanHandle(layout)) return false;
         lock (_gate)
@@ -99,7 +100,8 @@ internal sealed unsafe class DirectWriteTextLayoutProvider : ITextLayoutProvider
                 var options = OperatingSystem.IsWindowsVersionAtLeast(6, 3)
                     ? D2D1_DRAW_TEXT_OPTIONS.D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT
                     : D2D1_DRAW_TEXT_OPTIONS.D2D1_DRAW_TEXT_OPTIONS_NONE;
-                target.DrawTextLayout(new D2D_POINT_2F(origin.X, origin.Y), entry.Layout, brush, options);
+                var y = atBaseline ? origin.Y - entry.Snapshot.Lines[0].Baseline : origin.Y;
+                target.DrawTextLayout(new D2D_POINT_2F(origin.X, y), entry.Layout, brush, options);
                 return true;
             }
             finally
@@ -116,7 +118,7 @@ internal sealed unsafe class DirectWriteTextLayoutProvider : ITextLayoutProvider
         {
             ThrowIfDisposed();
             var key = new MetricKey(font.Family, font.Size, font.Weight, font.Style,
-                FontCollection.Shared.CustomGeneration);
+                CurrentLocale, FontCollection.Shared.CustomGeneration);
             if (_fontMetrics.TryGetValue(key, out metrics)) return true;
             var format = GetOrCreateFormat(font);
             using var layout = _factory.CreateTextLayout(format.Format, "Hg", 2,
@@ -143,7 +145,7 @@ internal sealed unsafe class DirectWriteTextLayoutProvider : ITextLayoutProvider
         {
             ThrowIfDisposed();
             var key = new GlyphMetricKey(font.Family, font.Size, font.Weight, font.Style, rune.Value,
-                FontCollection.Shared.CustomGeneration);
+                CurrentLocale, FontCollection.Shared.CustomGeneration);
             if (_glyphMetrics.TryGetValue(key, out metrics)) return true;
             var text = rune.ToString();
             var format = GetOrCreateFormat(font);
@@ -625,6 +627,7 @@ internal sealed unsafe class DirectWriteTextLayoutProvider : ITextLayoutProvider
         float Size,
         FontWeight Weight,
         FontStyle Style,
+        string Locale,
         int FontGeneration);
 
     private readonly record struct GlyphMetricKey(
@@ -633,6 +636,7 @@ internal sealed unsafe class DirectWriteTextLayoutProvider : ITextLayoutProvider
         FontWeight Weight,
         FontStyle Style,
         int Rune,
+        string Locale,
         int FontGeneration);
 
     private readonly record struct LayoutKey(

@@ -1,0 +1,9 @@
+<Project>
+  <PropertyGroup>
+    <SquarePlatformAutoRegistration Condition="'$(SquarePlatformAutoRegistration)' == ''">true</SquarePlatformAutoRegistration>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(SquarePlatformAutoRegistration)' == 'true'">
+    <Compile Include="$(MSBuildThisFileDirectory)Square.Platform.Wayland.Registration.cs"
+             Link="Square.Generated\Square.Platform.Wayland.Registration.g.cs" Visible="false" />
+  </ItemGroup>
+</Project>

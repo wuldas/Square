@@ -24,14 +24,7 @@ public static class ControlSquareCapture
         var renderer = CanonicalRenderer(backend);
         ControlArtifactIdentity.EnsureCaptureDirectory(outputDirectory, renderer);
         var factory = CreateFactory(backend);
-        if (backend.Equals("Skia", StringComparison.OrdinalIgnoreCase))
-        {
-            using var registration = factory.CreateContext(new RenderContextCreateInfo
-            {
-                CanvasSize = new Size(1, 1),
-                DpiScale = 1
-            });
-        }
+        using var textLayout = SquareCapture.UseTextLayout(factory);
 
         var captures = new List<ControlGeometryCaseResult>();
         foreach (var item in manifest.ExpandCases())

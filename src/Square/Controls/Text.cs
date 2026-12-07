@@ -51,7 +51,8 @@ public class Text : UIElement, ITextSelectable
                         TextTransformMode.None,
                         0,
                         CollapseNewlines: false,
-                        TextDecorationLines: ControlDrawing.ResolveTextDecorationLines(this)));
+                         TextDecorationLines: ControlDrawing.ResolveTextDecorationLines(this)),
+                     inlineLine: fragment.Line);
             return;
         }
         ControlDrawing.DrawText(ctx, this, TextContent, Geometry.Position, Color, FontSize, maxSize: Geometry.Size);

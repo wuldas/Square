@@ -2,26 +2,33 @@ using Square.UI;
 
 namespace Square.Hosting;
 
-internal static class NativeViewSynchronizer
+internal sealed class NativeViewSynchronizer(Element root)
 {
-    public static void Synchronize(Element root, float dpiScale)
+    private readonly List<(Element Element, INativeViewElement View)> _views = [];
+    private long _structureRevision = -1;
+
+    public void Synchronize(float dpiScale)
     {
-        ArgumentNullException.ThrowIfNull(root);
         if (!float.IsFinite(dpiScale) || dpiScale <= 0)
             throw new ArgumentOutOfRangeException(nameof(dpiScale));
 
-        SynchronizeElement(root, dpiScale);
-    }
-
-    private static void SynchronizeElement(Element element, float dpiScale)
-    {
-        if (element is INativeViewElement native)
+        var revision = root.StructureRevision;
+        if (_structureRevision != revision)
         {
-            var visible = element.IsVisible && element.IsEffectivelyVisible && element.IsCssDisplayed();
-            native.SynchronizeNativeView(new NativeViewLayout(element.Geometry, dpiScale, visible));
+            _views.Clear();
+            Collect(root);
+            _structureRevision = revision;
         }
 
-        foreach (var child in element.Children)
-            SynchronizeElement(child, dpiScale);
+        // Geometry and visibility can change without a structural edit.
+        foreach (var (element, view) in _views)
+            view.SynchronizeNativeView(new NativeViewLayout(element.Geometry, dpiScale,
+                element.IsEffectivelyVisible && element.IsCssDisplayed() && !element.IsCssVisibilityHidden()));
+    }
+
+    private void Collect(Element element)
+    {
+        if (element is INativeViewElement view) _views.Add((element, view));
+        foreach (var child in element.Children) Collect(child);
     }
 }

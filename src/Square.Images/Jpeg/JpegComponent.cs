@@ -6,8 +6,8 @@ internal sealed class JpegComponent
     public int HorizontalSampling;
     public int VerticalSampling;
     public int QuantizationTableId;
-    public int[][] Coefficients = [];
-    public int[][] Samples = [];
+    public short[] Blocks = [];
+    public int[]? QuantizationTable;
+    public readonly int[] Approximation = new int[64];
     public int BlocksX;
-    public int BlocksY;
 }

@@ -37,9 +37,7 @@ BGRA 帧回调呈现。应用可调用 `window.UseSkiaBackend()` 选择它。该
 不声明 dirty-region 支持。项目会按 `SquareTargetPlatform` 选择 Win32 或 Linux 原生资产，后端包
 应按目标平台构建；GPU Skia 与 NativeAOT 兼容性仍需单独验证。
 
-注册 Skia 后端后，`TextMetrics` 会以 `SKFont.Metrics` 和 Skia glyph bounds 作为字体度量基准。
-`TextLayout`、字符 fragment、选择区、光标、RichText 和 DrawCommand dirty bounds 共用该度量；
-CSS `line-height` 仍控制行进距离，Skia font bounds 用于计算行盒内 baseline 与实际墨迹范围。
+桌面 Skia 使用 `SKFont.Metrics` 定位 CSS 行盒内的基线。后端按 HarfBuzz 的字形簇步进换行，再用 `SKTextBlob` 绘制已定位的字形。`TextLayout`、选区、光标和重绘边界复用同一份布局。独立离屏上下文的用法见 [TextLayout API](API-Reference.md#textlayout)。
 
 Direct2D 后端位于独立的 `Square.Backends.Direct2D` 包，仅支持 Windows/Win32。它使用
 `ID2D1HwndRenderTarget` 直接绘制窗口，并由 DirectWrite 为支持的文本统一提供 shaping、字体回退、
@@ -388,6 +386,8 @@ Win32 窗口先以隐藏状态创建并完成 DPI 调整。`DesktopApplication` 
 Win32 自有消息泵通过高精度 one-shot waitable timer 与 `MsgWaitForMultipleObjectsEx` 同时等待帧截止时间和窗口消息，以连续 60Hz 截止时间推进。不忙等，不追赶补交错过的帧；最小化停钟，恢复重置截止时间，消息泵退出后释放 timer 句柄。旧 Windows 不支持高精度标志时使用普通 waitable timer，不能保证同样的时间精度。
 
 Win32 宿主保留帧时钟并向后端传入 `VSync=true`。帧时钟只限制提交节奏，不能替代垂直同步；Direct2D 保留 `RETAIN_CONTENTS`，不启用 `IMMEDIATELY`，避免以立即提交换取较低的 CPU 测量值。`RenderContextCreateInfo.VSync` 的公开默认值仍为 `true`，独立创建后端上下文时由调用者决定。窗口渲染默认模式仍是 `FullFrame`；外部宿主仍通过 `ApplicationSession.Tick()` 驱动会话。
+
+Win32 Software 默认使用 `WS_EX_COMPOSITED` 双缓冲窗口。提交时将帧的脏区合并到窗口的更新区域，在一次 `WM_PAINT` 中从已绘制的位图复制像素。窗口完成这次绘制后才发布更新。在 `Run()` 前设置 `window.SoftwareDoubleBufferingEnabled = false` 可改为直接复制到窗口 DC。两种模式在可见窗口提交后都通过 `DwmFlush` 等待桌面合成。布局动画样例接受 `--backend Software --double-buffer on` 或 `--double-buffer off`，并在结果 JSON 中记录所用设置。
 
 帧提交率不是屏幕扫描率；性能对比必须保留相同的同步配置。API 契约见 [waitable timer](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-createwaitabletimerexw)、[消息队列等待](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-msgwaitformultipleobjectsex) 和 [Direct2D Present options](https://learn.microsoft.com/en-us/windows/win32/api/d2d1/ne-d2d1-d2d1_present_options)。
 

@@ -15,6 +15,17 @@ namespace Square.Backends.Skia.Tests;
 public sealed class SkiaBackendTests
 {
     [Fact]
+    public void CreatingSkiaContextDoesNotChangeUnscopedTextMetrics()
+    {
+        var font = new Font("Arial", 14);
+        var metrics = TextMetrics.GetFontMetrics(font);
+        using var context = CreateContext(8, 8);
+
+        Assert.Equal(metrics, TextMetrics.GetFontMetrics(font));
+        Assert.Null(TextLayoutProviderContext.Current);
+    }
+
+    [Fact]
     public void ExtensionRegistersAndSelectsBackend()
     {
         var application = new TestApplication();
@@ -29,7 +40,7 @@ public sealed class SkiaBackendTests
     [Fact]
     public void RegisteredMetricsMatchSkiaFontBounds()
     {
-        SkiaRegistration.Register();
+        using var textLayout = TextLayoutProviderContext.Push(new SkiaBackendFactory().TextLayoutProvider);
         var family = OperatingSystem.IsWindows() ? "Segoe UI" : "DejaVu Sans";
         var font = new Font(family, 20, FontWeight.SemiBold, FontStyle.Italic);
         using var typeface = SKTypeface.FromFamilyName(
@@ -54,7 +65,7 @@ public sealed class SkiaBackendTests
     [Fact]
     public void RegisteredGlyphMetricsMatchSkiaBounds()
     {
-        SkiaRegistration.Register();
+        using var textLayout = TextLayoutProviderContext.Push(new SkiaBackendFactory().TextLayoutProvider);
         var family = OperatingSystem.IsWindows() ? "Segoe UI" : "DejaVu Sans";
         var font = new Font(family, 20);
         using var typeface = SKTypeface.FromFamilyName(family);
@@ -85,10 +96,7 @@ public sealed class SkiaBackendTests
         var path = FindSystemFontPath();
         if (path == null) return;
         await new FontFace("SquareSkiaCustom", path).LoadAsync();
-        using var context = new SkiaBackendFactory().CreateContext(new RenderContextCreateInfo
-        {
-            CanvasSize = new Size(8, 8)
-        });
+        using var textLayout = TextLayoutProviderContext.Push(new SkiaBackendFactory().TextLayoutProvider);
 
         var metrics = TextMetrics.GetGlyphMetrics(new Font("SquareSkiaCustom", 16), new Rune('A'));
 
@@ -99,7 +107,7 @@ public sealed class SkiaBackendTests
     [Fact]
     public void DisplayTreeSelectionUsesSkiaGlyphBounds()
     {
-        SkiaRegistration.Register();
+        using var textLayout = TextLayoutProviderContext.Push(new SkiaBackendFactory().TextLayoutProvider);
         var root = new View { Geometry = new Rect(0, 0, 100, 40) };
         var text = new Square.Controls.Text("g")
         {
@@ -113,12 +121,12 @@ public sealed class SkiaBackendTests
 
         var fragment = Assert.Single(tree.CollectTextFragments(root));
         var character = Assert.Single(fragment.Characters);
-        var lineHeight = TextMetrics.GetLineHeight(fragment.Font, TextLayout.DefaultLineHeight);
-        var glyph = TextMetrics.GetGlyphBoundsInLine(fragment.Font, new Rune('g'), lineHeight);
+        Assert.True(fragment.Layout!.TryGetAuthoritativeSnapshot(out var snapshot));
+        var glyph = snapshot.InkBounds;
 
         Assert.Equal(Math.Min(character.Bounds.Y, character.Bounds.Y + glyph.Top), character.SelectionBounds.Top, 3);
         Assert.Equal(Math.Max(character.Bounds.Bottom, character.Bounds.Y + glyph.Bottom), character.SelectionBounds.Bottom, 3);
-        Assert.Equal(TextMetrics.GetGlyphMetrics(fragment.Font, new Rune('g')).AdvanceX, character.Bounds.Width, 3);
+        Assert.Equal(Assert.Single(Assert.Single(snapshot.Lines).Clusters).Bounds.Width, character.Bounds.Width, 3);
     }
 
     [Fact]
@@ -467,9 +475,12 @@ public sealed class SkiaBackendTests
         Assert.InRange(inkCenter - button.Geometry.Center.Y, 0, 0.5f);
     }
 
-    [Fact]
-    public void BootstrapButtonsDoNotRenderTextAboveCenterOnSkia()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void BootstrapButtonsDoNotRenderTextAboveCenterOnSkia(bool useShapedLayout)
     {
+        using var scope = useShapedLayout ? TextLayoutProviderContext.Push(new SkiaBackendFactory().TextLayoutProvider) : null;
         var root = new View { Geometry = new Rect(0, 0, 190, 130) };
         var primary = new Button("Sign in") { Geometry = new Rect(2, 3, 180, 38) };
         var secondary = new Button("Save changes") { Geometry = new Rect(2, 46, 180, 38) };

@@ -1,5 +1,7 @@
 using Square.Graphics;
 using System.Runtime.Versioning;
+using System.Text;
+using Square.Text;
 
 namespace Square.Backends.Direct2D;
 
@@ -10,7 +12,7 @@ public sealed class Direct2DBackendFactory : IRenderBackendFactory, ITextLayoutP
     public string Name => "Direct2D";
     /// <inheritdoc/>
     [SupportedOSPlatform("windows6.1")]
-    public ITextLayoutProvider TextLayoutProvider => DirectWriteTextLayoutProvider.Shared;
+    public ITextLayoutProvider TextLayoutProvider => Direct2DLayoutProvider.Shared;
 
     /// <inheritdoc/>
     [SupportedOSPlatform("windows6.1")]
@@ -26,4 +28,21 @@ public sealed class Direct2DBackendFactory : IRenderBackendFactory, ITextLayoutP
 
         return new Direct2DRenderContext(info, target);
     }
+}
+
+[SupportedOSPlatform("windows6.1")]
+internal sealed class Direct2DLayoutProvider : ITextLayoutProvider
+{
+    internal static Direct2DLayoutProvider Shared { get; } = new();
+
+    public bool TryCreateLayout(TextLayout layout, out ITextLayoutSnapshot? snapshot) =>
+        OpenTypeTextLayoutProvider.Shared.TryCreateLayout(layout, out snapshot) ||
+        DirectWriteTextLayoutProvider.Shared.TryCreateLayout(layout, out snapshot);
+
+    public bool TryGetFontMetrics(Font font, out FontMetrics metrics) =>
+        OpenTypeTextLayoutProvider.Shared.TryGetFontMetrics(font, out metrics) ||
+        DirectWriteTextLayoutProvider.Shared.TryGetFontMetrics(font, out metrics);
+
+    public bool TryGetGlyphMetrics(Font font, Rune rune, out GlyphMetrics metrics) =>
+        DirectWriteTextLayoutProvider.Shared.TryGetGlyphMetrics(font, rune, out metrics);
 }

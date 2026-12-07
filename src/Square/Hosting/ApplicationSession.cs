@@ -1,3 +1,4 @@
+using Square.Graphics;
 using Square.Platform;
 using Square.Runtime;
 
@@ -121,7 +122,7 @@ public sealed class ApplicationSession : IDisposable
             if (_hotReloadRegistered)
                 SquareHotReloadHandler.Register(_application);
 
-            _application.PrepareSession();
+            _application.PrepareSession(_host as ITextLayoutProviderSource);
             _application.AttachSessionHost(_host);
             _attached = true;
             _host.Show();

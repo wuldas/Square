@@ -80,8 +80,15 @@ function Invoke-Benchmark {
         if (-not [IO.File]::Exists($resultPath)) { throw "$Name did not write $resultPath" }
         $result = [IO.File]::ReadAllText($resultPath) | ConvertFrom-Json
         if ($result.frames -le 0 -or $result.seconds -le 0) { throw "$Name did not measure animation frames" }
-        if ([Math]::Abs($result.clientWidth - 900) -gt 0.5 -or [Math]::Abs($result.clientHeight - 1240) -gt 0.5) {
-            throw "$Name viewport differs from 900x1240: $($result.clientWidth)x$($result.clientHeight)"
+        if ([Math]::Abs($result.clientWidth - 1440) -gt 0.5 -or [Math]::Abs($result.clientHeight - 1240) -gt 0.5) {
+            throw "$Name viewport differs from 1440x1240: $($result.clientWidth)x$($result.clientHeight)"
+        }
+        if ($null -eq $result.mutationStartCount -or $null -eq $result.mutationEndCount -or
+            $null -eq $result.elementsAdded -or $null -eq $result.elementsRemoved -or
+            $result.animationFrames -le 0 -or ($result.elementsAdded + $result.elementsRemoved) -gt $result.animationFrames -or
+            ($result.mutationStartCount + $result.elementsAdded - $result.elementsRemoved) -ne $result.mutationEndCount -or
+            ($Seconds -ge 6 -and ($result.elementsAdded -le 0 -or $result.elementsRemoved -le 0))) {
+            throw "$Name reported an invalid mutation workload: +$($result.elementsAdded) / -$($result.elementsRemoved)"
         }
         $result | Add-Member -NotePropertyName cpuMsPerFrame -NotePropertyValue ($result.cpuSeconds * 1000 / $result.frames)
         $result | Add-Member -NotePropertyName cpuWholeMachinePercent -NotePropertyValue ($result.cpuOneCorePercent / [Environment]::ProcessorCount)
@@ -149,7 +156,7 @@ $summary = [ordered]@{
         flutterSdk = (& $FlutterCommand --version --machine | ConvertFrom-Json | Select-Object frameworkVersion, channel, frameworkRevision, engineRevision, dartSdkVersion)
         electronPackage = [IO.File]::ReadAllText((Join-Path $PSScriptRoot "Electron/package.json")) | ConvertFrom-Json | Select-Object name, version, devDependencies
     }
-    workload = "900x1240 client viewport; 3 groups of 240 boxes; transform, opacity and width; 6s linear loops; target 60 FPS"
+    workload = "1440x1240 client viewport, 3 groups of 240 animated boxes, plus one 4px element added per animation frame while width grows and removed per animation frame while width shrinks in the same 6s cycle, target 60 FPS"
     secondsPerTrial = $Seconds
     warmupSeconds = $WarmupSeconds
     rounds = 1
@@ -168,5 +175,5 @@ $summary = [ordered]@{
 }
 $summaryPath = Join-Path $OutputDirectory "results.json"
 [IO.File]::WriteAllText($summaryPath, ($summary | ConvertTo-Json -Depth 12) + [Environment]::NewLine)
-$results | Select-Object target, fps, cpuOneCorePercent, privateAvgMiB, workingAvgMiB, publishedMiB | Format-Table -AutoSize
+$results | Select-Object target, fps, cpuOneCorePercent, animationFrames, elementsAdded, elementsRemoved, privateAvgMiB, workingAvgMiB, publishedMiB | Format-Table -AutoSize
 Write-Host "Results: $summaryPath"

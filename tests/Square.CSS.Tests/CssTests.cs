@@ -342,6 +342,130 @@ public class CssParserTests
     }
 
     [Fact]
+    public void StructuralSelectorsUseCurrentPositionsAfterSiblingEdits()
+    {
+        var engine = new CssEngine();
+        engine.LoadStyleSheet(new CssParser(new CssTokenizer("""
+            View:nth-child(2) { width: 12px; }
+            .lead + View { height: 8px; }
+            .lead ~ View { color: blue; }
+            """).Tokenize()).Parse());
+        var parent = new View();
+        var item = new View();
+        var other = new View();
+        other.ClassList.Add("lead");
+        parent.Children.Add(item);
+        parent.ChildNodes.Add(new Square.UI.Text("ignored"));
+        string[] MatchingProperties() => engine.GetMatchedRules(item).SelectMany(rule => rule.Declarations)
+            .Select(declaration => declaration.Property).Order().ToArray();
+
+        Assert.Empty(MatchingProperties());
+        parent.Children.Insert(0, other);
+        Assert.Equal(new[] { "color", "height", "width" }, MatchingProperties());
+        parent.Children.Insert(1, new View());
+        Assert.Equal(new[] { "color" }, MatchingProperties());
+        parent.Children.RemoveAt(1);
+        parent.Children.Move(0, 1);
+        Assert.Empty(MatchingProperties());
+        parent.Children.Remove(other);
+        Assert.Empty(MatchingProperties());
+        parent.ChildNodes.Clear();
+        parent.Children.Add(other);
+        parent.Children.Add(item);
+        Assert.Equal(new[] { "color", "height", "width" }, MatchingProperties());
+    }
+
+    [Fact]
+    public void ReplayingChildListEditsUsesTheFinalParentAndInsertedSubtree()
+    {
+        var engine = new CssEngine();
+        engine.LoadStyleSheet(new CssParser(new CssTokenizer("""
+            .left .leaf { color: blue; width: 15px; }
+            .right .leaf { color: red; }
+            """).Tokenize()).Parse());
+        var root = new View();
+        var left = new View();
+        var right = new View();
+        left.ClassList.Add("left");
+        right.ClassList.Add("right");
+        root.Children.Add(left);
+        root.Children.Add(right);
+        using var scope = CssStyleReconciler.ApplyOwnedScope(engine, root);
+        var branch = new View();
+        var leaf = new View();
+        leaf.ClassList.Add("leaf");
+        branch.Children.Add(leaf);
+        left.Children.Add(branch);
+        CssStyleReconciler.Flush(root);
+        Assert.Equal("15px", leaf.Style.Get("width"));
+
+        left.Children.Remove(branch);
+        right.Children.Add(branch);
+        CssStyleReconciler.Flush(root);
+        Assert.Null(leaf.Style.Get("width"));
+        Assert.Equal("red", leaf.Style.Get("color"));
+    }
+
+    [Fact]
+    public void ChildListReplayRetestsPositionAndEmptinessInDescendantAndSiblingRules()
+    {
+        var engine = new CssEngine();
+        engine.LoadStyleSheet(new CssParser(new CssTokenizer("""
+            .list:empty + .status { width: 10px; }
+            .list > View:nth-child(2) .leaf { height: 20px; }
+            """).Tokenize()).Parse());
+        var root = new View();
+        var list = new View();
+        var status = new View();
+        var branch = new View();
+        var leaf = new View();
+        list.ClassList.Add("list");
+        status.ClassList.Add("status");
+        leaf.ClassList.Add("leaf");
+        root.Children.Add(list);
+        root.Children.Add(status);
+        branch.Children.Add(leaf);
+        using var scope = CssStyleReconciler.ApplyOwnedScope(engine, root);
+        Assert.Equal("10px", status.Style.Get("width"));
+
+        list.Children.Add(branch);
+        list.Children.Insert(0, new View());
+        CssStyleReconciler.Flush(root);
+        Assert.Null(status.Style.Get("width"));
+        Assert.Equal("20px", leaf.Style.Get("height"));
+        list.Children.RemoveAt(0);
+        CssStyleReconciler.Flush(root);
+        Assert.Null(leaf.Style.Get("height"));
+        list.Children.Clear();
+        list.ChildNodes.Add(new Square.UI.Text("text"));
+        CssStyleReconciler.Flush(root);
+        Assert.Null(status.Style.Get("width"));
+        list.ChildNodes.Clear();
+        CssStyleReconciler.Flush(root);
+        Assert.Equal("10px", status.Style.Get("width"));
+    }
+
+    [Fact]
+    public void ChildListReplayUsesTheCurrentSelectorAst()
+    {
+        var engine = new CssEngine();
+        var sheet = new CssParser(new CssTokenizer(".item { width: 15px; }").Tokenize()).Parse();
+        engine.LoadStyleSheet(sheet);
+        var root = new View();
+        var oldFirst = new View();
+        oldFirst.ClassList.Add("item");
+        root.Children.Add(oldFirst);
+        using var scope = CssStyleReconciler.ApplyOwnedScope(engine, root);
+        CssStyleReconciler.Flush(root);
+        Assert.Equal("15px", oldFirst.Style.Get("width"));
+
+        sheet.Rules[0].Selector.Steps[0].Selector.Parts.Add(new SimpleSelector(SimpleSelectorKind.PseudoClass, "first-child"));
+        root.Children.Insert(0, new View());
+        CssStyleReconciler.Flush(root);
+        Assert.Null(oldFirst.Style.Get("width"));
+    }
+
+    [Fact]
     public void LegacySingleColonBeforeSupportsCssEscapedGlyphContent()
     {
         var engine = new CssEngine();

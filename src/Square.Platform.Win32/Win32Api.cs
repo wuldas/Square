@@ -17,6 +17,7 @@ internal static partial class Win32Api
     public const int WS_MINIMIZEBOX = 0x00020000;
     public const int WS_MAXIMIZEBOX = 0x00010000;
     public const int WS_VISIBLE = 0x10000000;
+    public const int WS_EX_COMPOSITED = 0x02000000;
     public const int SW_SHOW = 5;
     public const int SW_MINIMIZE = 6;
     public const int SW_MAXIMIZE = 3;
@@ -32,6 +33,8 @@ internal static partial class Win32Api
     public const int WM_NCHITTEST = 0x0084;
     public const int WM_NCPAINT = 0x0085;
     public const int WM_SIZE = 0x0005;
+    public const int WM_ENTERSIZEMOVE = 0x0231;
+    public const int WM_EXITSIZEMOVE = 0x0232;
     public const int WM_SYSCOMMAND = 0x0112;
     public const int WM_DPICHANGED = 0x02E0;
     public const int WM_LBUTTONDOWN = 0x0201;
@@ -47,7 +50,6 @@ internal static partial class Win32Api
     public const int WM_UNICHAR = 0x0109;
     public const int WM_IME_STARTCOMPOSITION = 0x010D;
     public const int WM_QUIT = 0x0012;
-    public const int CS_HREDRAW = 0x0002;
     public const uint PM_REMOVE = 0x0001;
     public const uint QS_ALLINPUT = 0x04FF;
     public const uint MWMO_INPUTAVAILABLE = 0x0004;
@@ -56,7 +58,6 @@ internal static partial class Win32Api
     public const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x00000002;
     public const uint TIMER_MODIFY_STATE = 0x0002;
     public const uint SYNCHRONIZE = 0x00100000;
-    public const int CS_VREDRAW = 0x0001;
     public const uint BI_RGB = 0;
     public const uint DIB_RGB_COLORS = 0;
     public const uint SRCCOPY = 0x00CC0020;
@@ -141,6 +142,14 @@ internal static partial class Win32Api
     [return: MarshalAs(UnmanagedType.Bool)]
     [LibraryImport("user32.dll", EntryPoint = "UpdateWindow")]
     public static partial bool UpdateWindow(IntPtr hWnd);
+
+    [return: MarshalAs(UnmanagedType.Bool)]
+    [LibraryImport("user32.dll", EntryPoint = "InvalidateRect")]
+    public static partial bool InvalidateRect(IntPtr hWnd, IntPtr rect, [MarshalAs(UnmanagedType.Bool)] bool erase);
+
+    [return: MarshalAs(UnmanagedType.Bool)]
+    [LibraryImport("user32.dll", EntryPoint = "InvalidateRect")]
+    public static partial bool InvalidateRect(IntPtr hWnd, in RECT rect, [MarshalAs(UnmanagedType.Bool)] bool erase);
 
     [return: MarshalAs(UnmanagedType.Bool)]
     [LibraryImport("user32.dll", EntryPoint = "SetWindowTextW", StringMarshalling = StringMarshalling.Utf16)]
@@ -411,18 +420,14 @@ internal static partial class Win32Api
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    public struct PAINTSTRUCT
+    public unsafe struct PAINTSTRUCT
     {
         public IntPtr hdc;
         public int fErase;
         public RECT rcPaint;
         public int fRestore;
         public int fIncUpdate;
-        public int reserved1;
-        public int reserved2;
-        public int reserved3;
-        public int reserved4;
-        public int reserved5;
+        public fixed byte rgbReserved[32];
     }
 
     [StructLayout(LayoutKind.Sequential)]

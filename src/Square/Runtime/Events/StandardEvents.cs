@@ -101,7 +101,8 @@ public static class StandardEvents
     /// <summary>创建带平台输入载荷的 pointercancel 事件。</summary>
     public static PointerEvent CreatePointerCancel(Square.Platform.PointerInput input) =>
         CreatePointer(PointerCancel, input);
-    private static PointerEvent CreatePointer(string type, Square.Platform.PointerInput input) =>
+    private static PointerEvent CreatePointer(string type, Square.Platform.PointerInput input,
+        Square.Platform.KeyModifiers modifiers = Square.Platform.KeyModifiers.None) =>
         new(type, input.Position.X, input.Position.Y, input.PointerId, input.DeviceKind,
             input.Button switch
             {
@@ -109,7 +110,7 @@ public static class StandardEvents
                 Square.Platform.MouseButton.Middle => 1,
                 Square.Platform.MouseButton.Right => 2,
                 _ => 0
-            }, input.IsPrimary);
+            }, input.IsPrimary) { Modifiers = modifiers };
     /// <summary>创建 contextmenu 事件。</summary>
     public static PointerEvent CreateContextMenu(float x, float y) => new(ContextMenu, x, y, 2);
     /// <summary>创建 wheel 事件。</summary>
@@ -128,6 +129,8 @@ public static class StandardEvents
         new(KeyUp, keyCode, shiftKey, controlKey, altKey);
     /// <summary>创建 click 事件。</summary>
     public static Event CreateClick() => Create(Click);
+    internal static PointerEvent CreateClick(Square.Platform.PointerInput input, Square.Platform.KeyModifiers modifiers) =>
+        CreatePointer(Click, input, modifiers);
     /// <summary>创建 change 事件。</summary>
     public static Event CreateChange() => Create(Change);
     /// <summary>创建 selectionchange 事件。</summary>

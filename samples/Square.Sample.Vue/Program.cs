@@ -17,6 +17,11 @@ public static class Program
     {
         System.Console.WriteLine("Square Vue Template Sample");
         ImageSourceRegistration.RegisterDefaults();
+        var chromeInspect = HasOption(args, "--devtools-chrome-inspect");
+        var chromeEdit = HasOption(args, "--devtools-chrome-edit");
+        var chromeConsole = HasOption(args, "--devtools-chrome-console");
+        if ((chromeEdit || chromeConsole) && !(chromeInspect && HasOption(args, "--devtools")))
+            throw new ArgumentException("Chrome editing and console capture require --devtools and --devtools-chrome-inspect.");
         var window = new AppWindow("Square Vue Template Sample", 900, 980);
         var router = window.UseRouter(routes =>
         {
@@ -50,12 +55,17 @@ public static class Program
         SampleSignals.Initialize(app.Dispatcher);
         if (HasOption(args, "--devtools"))
         {
+            var bootstrapWriter = System.Console.Out;
             var devTools = window.UseDevToolsServer(new DevToolsOptions
             {
                 Port = int.TryParse(GetOption(args, "--devtools-port"), out var port) ? port : 0,
                 AccessToken = GetOption(args, "--devtools-token"),
                 AllowInputInjection = true,
                 AllowInspector = true,
+                AllowChromeInspect = chromeInspect,
+                AllowChromeInput = chromeInspect && HasOption(args, "--devtools-input"),
+                AllowChromeStyleEditing = chromeEdit,
+                AllowChromeConsole = chromeConsole,
                 IncludeTextContent = true
             });
             if (devTools == null)
@@ -64,8 +74,8 @@ public static class Program
             }
             else
             {
-                System.Console.WriteLine($"Square DevTools: {devTools.BaseAddress}/api/v1/health");
-                System.Console.WriteLine($"Token header: {DevToolsServer.TokenHeader}: {devTools.AccessToken}");
+                bootstrapWriter.WriteLine($"Square DevTools: {devTools.BaseAddress}/api/v1/health");
+                bootstrapWriter.WriteLine($"Token header: {DevToolsServer.TokenHeader}: {devTools.AccessToken}");
             }
         }
         app.Run();

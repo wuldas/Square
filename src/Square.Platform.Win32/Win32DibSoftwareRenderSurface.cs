@@ -5,8 +5,7 @@ namespace Square.Platform.Win32;
 
 internal sealed unsafe class Win32DibSoftwareRenderSurface : ISoftwareRenderSurface
 {
-    private readonly Func<IntPtr> _windowHandle;
-    private readonly Action? _presentCompleted;
+    private readonly Action<IReadOnlyList<Rect>?> _present;
     private IntPtr _memoryDc;
     private IntPtr _bitmap;
     private IntPtr _previousBitmap;
@@ -16,18 +15,13 @@ internal sealed unsafe class Win32DibSoftwareRenderSurface : ISoftwareRenderSurf
     private int _stride;
     private bool _disposed;
 
-    public Win32DibSoftwareRenderSurface(Func<IntPtr> windowHandle, int width, int height)
-        : this(windowHandle, width, height, null)
+    public Win32DibSoftwareRenderSurface(int width, int height, Action<IReadOnlyList<Rect>?> present)
     {
-    }
-
-    public Win32DibSoftwareRenderSurface(Func<IntPtr> windowHandle, int width, int height, Action? presentCompleted)
-    {
-        _windowHandle = windowHandle;
-        _presentCompleted = presentCompleted;
+        _present = present;
         Resize(width, height);
     }
 
+    internal IntPtr MemoryDc => _memoryDc;
     public int Width => _width;
     public int Height => _height;
     public int Stride => _stride;
@@ -96,72 +90,7 @@ internal sealed unsafe class Win32DibSoftwareRenderSurface : ISoftwareRenderSurf
         _stride = width * 4;
     }
 
-    public void Present(IReadOnlyList<Rect>? dirtyRects)
-    {
-        if (dirtyRects is { Count: 0 }) return;
-        var hwnd = _windowHandle();
-        if (hwnd == IntPtr.Zero) return;
-        var destinationDc = Win32Api.GetDC(hwnd);
-        var submitted = false;
-        try
-        {
-            if (destinationDc != IntPtr.Zero) submitted = Blit(destinationDc, dirtyRects);
-        }
-        finally
-        {
-            if (destinationDc != IntPtr.Zero)
-            {
-                // Finish queued source reads before the CPU can modify this DIB again.
-                submitted &= Win32Api.GdiFlush();
-                Win32Api.ReleaseDC(hwnd, destinationDc);
-            }
-        }
-        if (submitted) _presentCompleted?.Invoke();
-    }
-
-    internal void Repaint(IntPtr destinationDc, Win32Api.RECT rect)
-    {
-        if (destinationDc == IntPtr.Zero || _memoryDc == IntPtr.Zero) return;
-        var left = Math.Clamp(rect.Left, 0, _width);
-        var top = Math.Clamp(rect.Top, 0, _height);
-        var right = Math.Clamp(rect.Right, left, _width);
-        var bottom = Math.Clamp(rect.Bottom, top, _height);
-        if (right <= left || bottom <= top) return;
-        Win32Api.BitBlt(
-            destinationDc, left, top, right - left, bottom - top,
-            _memoryDc, left, top, Win32Api.SRCCOPY);
-        Win32Api.GdiFlush(); // WM_PAINT releases GDI ownership but never waits for composition.
-    }
-
-    private bool Blit(IntPtr destinationDc, IReadOnlyList<Rect>? dirtyRects)
-    {
-        var left = 0;
-        var top = 0;
-        var right = _width;
-        var bottom = _height;
-        if (dirtyRects != null)
-        {
-            left = _width;
-            top = _height;
-            right = bottom = 0;
-            foreach (var rect in dirtyRects)
-            {
-                var x0 = Math.Clamp((int)MathF.Floor(rect.Left), 0, _width);
-                var y0 = Math.Clamp((int)MathF.Floor(rect.Top), 0, _height);
-                var x1 = Math.Clamp((int)MathF.Ceiling(rect.Right), x0, _width);
-                var y1 = Math.Clamp((int)MathF.Ceiling(rect.Bottom), y0, _height);
-                if (x1 <= x0 || y1 <= y0) continue;
-                left = Math.Min(left, x0);
-                top = Math.Min(top, y0);
-                right = Math.Max(right, x1);
-                bottom = Math.Max(bottom, y1);
-            }
-        }
-        if (right <= left || bottom <= top) return false;
-        // One retained-buffer update avoids exposing separate application blits for one frame.
-        return Win32Api.BitBlt(destinationDc, left, top, right - left, bottom - top,
-            _memoryDc, left, top, Win32Api.SRCCOPY);
-    }
+    public void Present(IReadOnlyList<Rect>? dirtyRects) => _present(dirtyRects);
 
     private void ReleaseResources()
     {

@@ -2,8 +2,9 @@ using Android.Content;
 using Android.Graphics;
 using Android.Views;
 using Android.Views.InputMethods;
-using SkiaSharp;
+#if BACKEND_ANDROID_SKIA
 using SkiaSharp.Views.Android;
+#endif
 using Android.Views.Accessibility;
 using AndroidKeyEvent = Android.Views.KeyEvent;
 using AndroidView = global::Android.Views.View;
@@ -11,7 +12,12 @@ using AndroidView = global::Android.Views.View;
 namespace Square.Platform.Android;
 
 /// <summary>承载 Square 软件帧并转发 Android 输入的单根 View。</summary>
-public sealed class SquareView : SKCanvasView
+public sealed class SquareView :
+#if BACKEND_ANDROID_SKIA
+    SKCanvasView
+#else
+    AndroidView
+#endif
 {
     private readonly AndroidPlatformHost _host;
     private readonly AndroidAccessibilityNodeProvider _accessibilityProvider;
@@ -42,16 +48,19 @@ public sealed class SquareView : SKCanvasView
     /// <inheritdoc />
     protected override void OnDraw(Canvas canvas)
     {
+#if BACKEND_ANDROID_SKIA
         if (_host.IsUsingAndroidSkia)
         {
             base.OnDraw(canvas);
             return;
         }
+#endif
         if (!_insetsInitialized && RootWindowInsets is { } rootInsets)
             ApplySystemInsets(rootInsets);
         _host.Draw(canvas);
     }
 
+#if BACKEND_ANDROID_SKIA
     /// <inheritdoc />
     protected override void OnPaintSurface(SKPaintSurfaceEventArgs e)
     {
@@ -59,6 +68,7 @@ public sealed class SquareView : SKCanvasView
         if (_host.IsUsingAndroidSkia)
             _host.DrawSkia(e.Surface.Canvas);
     }
+#endif
     /// <inheritdoc />
     public override WindowInsets? OnApplyWindowInsets(WindowInsets? insets)
     {

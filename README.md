@@ -1,12 +1,12 @@
 # Square
 
-Square 是一个用 C# 编写的跨平台 UI 框架，主要在 Windows 和使用 X11 的 Linux 上验证，也可在 macOS 上运行，并提供浏览器 WebAssembly 语义 DOM 路线。项目处于实验阶段，API 和模板语法可能调整。
+Square 是一个用 C# 编写的跨平台 UI 框架，支持 Windows、Linux（X11 和实验性的原生 Wayland 宿主）、macOS 以及通过 WebAssembly 运行的浏览器应用。项目处于实验阶段，API 和模板语法可能调整。
 
 Square 提供两种组件模板。`.sqv` 借鉴 Vue 的写法，`.sqx` 使用 Square 自己的语法。模板用标签描述界面结构，用 C# 编写逻辑，用 CSS 定义样式。构建时模板会编译为 C# 组件，运行时由 Square 绘制界面：桌面宿主使用原生窗口与绘制后端；浏览器宿主通过 .NET WebAssembly 运行相同的组件逻辑，再生成语义 HTML/CSS，由浏览器布局并呈现。
 
 ## 创建独立应用
 
-安装 .NET 10 SDK 后，在准备存放新项目的目录运行下面的命令。Linux 桌面需要 X11 会话和 `libX11`。[下载 .NET 10 SDK](<https://dotnet.microsoft.com/download/dotnet/10.0>)
+安装 .NET 10 SDK 后，在准备存放新项目的目录运行下面的命令。以下已发布的 0.3.2 模板在 Linux 上使用 X11 会话和 `libX11`。[下载 .NET 10 SDK](<https://dotnet.microsoft.com/download/dotnet/10.0>)
 
 ```bash
 dotnet new install Wuldas.Square.Templates@0.3.2
@@ -79,6 +79,12 @@ dotnet run --project MyApp
 dotnet run --project samples/Square.Sample.Vue/Square.Sample.Vue.csproj
 ```
 
+在 Linux Wayland 会话中，安装带 Wayland 驱动的 SDL 2.26 或更新的 2.x 运行库（Debian / Ubuntu 包名 `libsdl2-2.0-0`），然后从源码运行同一示例。Linux 构建默认选择 X11。
+
+```bash
+dotnet run --project samples/Square.Sample.Vue -p:SquareTargetPlatform=Wayland
+```
+
 浏览器 WebAssembly 示例（仓库项目引用，需 `wasm-tools` workload 及根构建配置要求的 .NET 10 servicing 运行时）：
 
 ```powershell
@@ -142,11 +148,32 @@ dotnet publish MyApp/MyApp.csproj -c Release -r linux-x64 --self-contained true 
 
 ## 性能测试
 
-两项测试于 2026 年 11 月 11 日在同一台 Windows 11 x64 电脑上运行，硬件为 Intel Core i5-12400F 和 GeForce GTX 1660 SUPER。测试使用 Square 0.3.0，各项目均以 Release 配置发布。[测试环境、测量方法和原始数据](<docs/benchmarks/2026-11-11.md>)
+以下测试在 Windows 11 x64、Intel Core i5-12400F、GeForce GTX 1660 SUPER 上使用 Release 构建运行。CPU 的 100% 相当于一个逻辑处理器满载。
 
-CPU 的 100% 相当于一个逻辑处理器满载。私有内存统计进程独占的已提交内存，工作集统计驻留在物理内存中的页面。发布体积为完整可运行目录的大小。帧率按各项目的动画或渲染事件计算，两项测试的 CPU 占用在各自表内比较。
+### 逐动画帧增删（2026-12-01）
 
-### 布局动画
+1440×1240 客户区内，三组各 240 个方块分别执行变换、透明度和宽度动画。第四组跟随宽度动画的 6 秒周期。宽度增大的 3 秒里，每个动画帧追加一个 4×30 px 元素。宽度缩小的 3 秒里，每帧移除末尾一个，删空后等待下一轮。
+
+五个 Square 配置在样式更新重构前后各测三轮，Avalonia 和 Flutter 同批各测三轮，共 39 次窗口运行。各配置交错运行，每轮预热 3 秒、测量 12 秒，表中各列独立取中位数。Square 的基线是基于 `2f62783`、包含前一轮本地优化的构建。Square 统计渲染提交，Avalonia 统计动画回调，Flutter 统计光栅帧。[39 次逐轮测量数据](<samples/Square.Sample.PerfComparison/results/2026-12-01/trials.csv>)
+
+| 框架与配置 | Square 重构前 CPU | 本次 CPU | 本次 FPS | 平均私有内存（MiB） |
+|---|---:|---:|---:|---:|
+| Square Direct2D · JIT | 46.70% | 26.76% | 60.02 | 113.63 |
+| Square Direct2D · NativeAOT | 63.83% | 31.97% | 60.04 | 98.32 |
+| Square Vulkan · JIT | 56.26% | 29.99% | 60.08 | 250.65 |
+| Square Software · JIT | 66.60% | 43.61% | 59.94 | 63.05 |
+| Square Software · NativeAOT | 62.80% | 49.33% | 60.01 | 48.61 |
+| Avalonia · JIT | — | 25.36% | 59.92 | 139.63 |
+| Avalonia · NativeAOT | — | 29.00% | 59.92 | 127.28 |
+| Flutter · Release | — | 39.84% | 59.99 | 198.02 |
+
+普通元素插入时，Square 只重算新增子树的样式。遇到依赖兄弟位置或 `:empty` 状态的选择器时，重算范围会扩大。无关分支沿用已有的动画时间线。Direct2D JIT 的 CPU 与 Avalonia JIT 相差 1.40 个百分点。Software NativeAOT 的提交帧率从 46.21 升至 60.01 FPS，CPU 仍高于同批 Flutter 的 39.84%。
+
+### Square 0.3.0 历史结果（2026-11-11）
+
+这一批布局动画使用 900×1240 客户区和固定数量的方块。私有内存统计进程独占的已提交内存，工作集统计驻留在物理内存中的页面。发布体积为完整可运行目录的大小。[测试环境、测量方法和原始数据](<docs/benchmarks/2026-11-11.md>)
+
+#### 布局动画
 
 720 个方块分三组改变位置、透明度和宽度，其中宽度动画触发重新布局。每个目标预热 5 秒，测量 30 秒。Flutter 取两次测量的中位数，其余目标各测一次。JIT 版在运行时编译，NativeAOT 版在发布时预先编译为原生代码。
 
@@ -161,7 +188,7 @@ CPU 的 100% 相当于一个逻辑处理器满载。私有内存统计进程独�
 | Electron · 打包版 | 101.26% | 59.93 | 267.10 | 419.03 | 366.90 |
 | Flutter · Release | 33.93% | 53.35 | 176.28 | 126.03 | 23.37 |
 
-### Canvas 绘制
+#### Canvas 绘制
 
 各项目在 1280 × 800 的画布上绘制路径、文字、图片、渐变和图层，也执行裁剪与变换。每轮预热 60 帧，测量 120 帧。每个目标运行三轮，表中是各指标的中位数。[Canvas 运行命令与依赖](<samples/Square.Sample.CanvasBenchmark/README.md>)
 
@@ -174,7 +201,7 @@ CPU 的 100% 相当于一个逻辑处理器满载。私有内存统计进程独�
 | Flutter | 45.82% | 61.57 | 172.61 | 109.70 | 23.22 |
 | Avalonia | 60.25% | 59.99 | 115.76 | 141.79 | 102.36 |
 
-### Square 在测试中的优势
+#### Square 在测试中的优势
 
 - **NativeAOT 发布目录更小。** 布局动画示例使用 NativeAOT 发布后，Square 为 9.55 MiB，Avalonia 为 34.64 MiB，Square 小约 72%。同一测试中，Flutter 为 23.37 MiB，Electron 为 366.90 MiB。
 - **Software 软件渲染更省内存。** 在布局动画中，Square Software NativeAOT 的平均私有内存为 54.69 MiB，Avalonia NativeAOT 为 114.56 MiB。在 Canvas 场景中，Square Software 的平均私有内存为 41.64 MiB，平均工作集为 92.53 MiB，两项均为该场景最低。
@@ -182,10 +209,13 @@ CPU 的 100% 相当于一个逻辑处理器满载。私有内存统计进程独�
 
 ### 运行布局动画测试
 
-在 Windows x64 上安装 PowerShell 7、.NET 10 SDK、Node.js、Flutter Windows 桌面工具和 Visual Studio C++ 工具链。将 `flutter` 加入 `PATH` 后，在仓库根目录运行以下命令。[布局动画测试脚本](<samples/Square.Sample.PerfComparison/Run-Comparison.ps1>)
+在 Windows x64 上安装 PowerShell 7、.NET 10 SDK、Node.js、Flutter Windows 桌面工具和 Visual Studio C++ 工具链。将 `flutter` 加入 `PATH` 后，在仓库根目录运行以下命令。脚本对每个目标测一轮，输出中的 `animationFrames`、`elementsAdded` 和 `elementsRemoved` 分别记录测量窗口内的动画帧数和实际增删数。[布局动画测试脚本](<samples/Square.Sample.PerfComparison/Run-Comparison.ps1>)
 
 ```powershell
-pwsh -NoProfile -File samples/Square.Sample.PerfComparison/Run-Comparison.ps1 -Seconds 30 -WarmupSeconds 5
+pwsh -NoProfile -File samples/Square.Sample.PerfComparison/Run-Comparison.ps1 -Seconds 12 -WarmupSeconds 3
+
+# 单独运行 Square Vulkan JIT
+dotnet run --project samples/Square.Sample.PerfComparison/Square/Square.PerfComparison.csproj -c Release -p:IncludeVulkan=true -- --backend Vulkan --warmup 3 --seconds 12
 ```
 
 ## 文档

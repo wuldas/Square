@@ -13,7 +13,7 @@ Square is an experimental, compile-first desktop UI framework. Contributions sho
 Requirements:
 
 - .NET SDK selected by `global.json`
-- Windows 10+ for the Win32 sample, or Linux with X11 and `libX11`
+- Windows 10+ for the Win32 sample, or Linux with X11 and `libX11` or a Wayland session and Wayland-enabled SDL 2.26+ (2.x)
 
 Run:
 

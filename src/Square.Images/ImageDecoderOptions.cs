@@ -1,3 +1,5 @@
+using Square.Graphics.Codecs;
+
 namespace Square.Images;
 
 public enum PngCrcPolicy
@@ -28,6 +30,10 @@ public sealed class ImageDecoderOptions
     public int MaxIfdDepth { get; init; } = 16;
     public PngCrcPolicy PngCrcPolicy { get; init; } = PngCrcPolicy.AllChunks;
     public ExifOrientationPolicy ExifOrientationPolicy { get; init; } = ExifOrientationPolicy.Apply;
+
+    internal PngDecodeOptions PngOptions => new(MaxChunkBytes, MaxDecodedBytes, ValidateDimensions,
+        CheckCriticalCrc: PngCrcPolicy != PngCrcPolicy.Ignore,
+        CheckAncillaryCrc: PngCrcPolicy is not (PngCrcPolicy.Ignore or PngCrcPolicy.CriticalChunksOnly));
 
     internal void Validate()
     {

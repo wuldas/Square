@@ -1,12 +1,16 @@
 using Square.Graphics;
+using Square.Text;
 
 namespace Square.Backends;
 
 /// <summary>Software CPU 光栅后端工厂。</summary>
-public sealed class RenderBackendFactory : IRenderBackendFactory
+public sealed class RenderBackendFactory : IRenderBackendFactory, ITextLayoutProviderSource
 {
     /// <summary>后端名称。</summary>
     public string Name => "Software";
+
+    /// <inheritdoc/>
+    public ITextLayoutProvider TextLayoutProvider => OpenTypeTextLayoutProvider.Shared;
 
     /// <summary>创建软件渲染上下文。</summary>
     public IRenderContext CreateContext(RenderContextCreateInfo info)

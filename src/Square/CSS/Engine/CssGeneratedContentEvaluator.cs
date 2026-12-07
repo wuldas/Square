@@ -10,11 +10,21 @@ internal static class CssGeneratedContentEvaluator
 
     public static IReadOnlyCollection<Element> Evaluate(Element root)
     {
+        if (!HasGeneratedContent(root)) return Array.Empty<Element>();
         var changed = new HashSet<Element>();
         var counters = new CounterState();
         var quoteDepth = 0;
         EvaluateElement(root, counters, ref quoteDepth, changed);
         return changed;
+    }
+
+    private static bool HasGeneratedContent(Element element)
+    {
+        if (element is CssGeneratedPseudoElement || element is Square.Html.HTMLElement host && host.FindListMarker() != null)
+            return true;
+        foreach (var child in element.Children)
+            if (HasGeneratedContent(child)) return true;
+        return false;
     }
 
     private static void EvaluateElement(

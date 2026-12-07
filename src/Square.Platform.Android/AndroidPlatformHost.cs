@@ -6,7 +6,9 @@ using Square.Backends.AndroidCanvas;
 using Square.Graphics;
 using Square.Hosting;
 using Square.Platform;
+#if BACKEND_ANDROID_SKIA
 using SkiaSharp;
+#endif
 using AndroidView = global::Android.Views.View;
 using AndroidActivity = Android.App.Activity;
 
@@ -329,6 +331,7 @@ public sealed class AndroidPlatformHost : IPlatformHost
         }
         canvas.RestoreToCount(saveCount);
     }
+#if BACKEND_ANDROID_SKIA
     internal bool IsUsingAndroidSkia => _renderContext is IAndroidSkiaRenderContext;
 
     internal void DrawSkia(SKCanvas canvas)
@@ -340,6 +343,7 @@ public sealed class AndroidPlatformHost : IPlatformHost
         direct.Draw(canvas);
         canvas.RestoreToCount(saveCount);
     }
+#endif
 
 
     /// <summary>推进 Android fling。</summary>
@@ -569,6 +573,10 @@ public sealed class AndroidPlatformHost : IPlatformHost
         var isSoftware = string.Equals(backendName, "Software", StringComparison.OrdinalIgnoreCase);
         var isAndroidCanvas = string.Equals(backendName, "AndroidCanvas", StringComparison.OrdinalIgnoreCase);
         var isAndroidSkia = string.Equals(backendName, "AndroidSkia", StringComparison.OrdinalIgnoreCase);
+#if !BACKEND_ANDROID_SKIA
+        if (isAndroidSkia)
+            throw new PlatformNotSupportedException("The AndroidSkia backend requires a build with SquareEnableAndroidSkia=true.");
+#endif
         var isVulkan = string.Equals(backendName, "Vulkan", StringComparison.OrdinalIgnoreCase);
         if (!isSoftware && !isAndroidCanvas && !isAndroidSkia && !isVulkan)
             throw new PlatformNotSupportedException($"Android currently supports only the Software, AndroidCanvas, AndroidSkia, and Vulkan render backends, not '{backendName}'.");

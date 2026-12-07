@@ -15,10 +15,12 @@ using Square.Backends.Vulkan;
 #endif
 using Square.Hosting;
 using Square.Sample.PerfComparison;
+using Square.UI;
 
 var seconds = 30;
 var warmupSeconds = 2d;
 var backend = "Software";
+bool? doubleBuffer = null;
 string? output = null;
 for (var i = 0; i < args.Length; i++)
 {
@@ -31,19 +33,33 @@ for (var i = 0; i < args.Length; i++)
         warmupSeconds = warmup;
     else if (args[i] == "--backend" && i + 1 < args.Length)
         backend = args[++i];
+    else if (args[i] == "--double-buffer" && i + 1 < args.Length)
+        doubleBuffer = args[++i].ToLowerInvariant() switch
+        {
+            "on" => true,
+            "off" => false,
+            _ => throw new ArgumentException("--double-buffer accepts on or off.")
+        };
     else if (args[i] == "--output" && i + 1 < args.Length)
         output = args[++i];
     else
-        throw new ArgumentException("Usage: Square.PerfComparison [--backend Software|Direct2D] [--seconds positive-integer] [--warmup non-negative-seconds] [--output result.json]");
+        throw new ArgumentException("Usage: Square.PerfComparison [--backend Software|Direct2D] [--double-buffer on|off] [--seconds positive-integer] [--warmup non-negative-seconds] [--output result.json]");
 }
 
 #if PLATFORM_WIN32
-var (outerWidth, outerHeight) = Win32WindowMetrics.ForClient(900, 1240);
+var (outerWidth, outerHeight) = Win32WindowMetrics.ForClient(1440, 1240);
 #else
-var (outerWidth, outerHeight) = (900, 1240);
+var (outerWidth, outerHeight) = (1440, 1240);
 #endif
 var runtimeMode = RuntimeFeature.IsDynamicCodeSupported ? "jit" : "aot";
 var window = new AppWindow($"Square CSS animation benchmark-{backend.ToLowerInvariant()}-{runtimeMode}", outerWidth, outerHeight);
+var win32Software = OperatingSystem.IsWindows() && backend.Equals("Software", StringComparison.OrdinalIgnoreCase);
+if (doubleBuffer is bool enabled)
+{
+    if (!win32Software) throw new ArgumentException("--double-buffer requires the Win32 Software backend.");
+    window.SoftwareDoubleBufferingEnabled = enabled;
+    window.Title += enabled ? " [double buffer on]" : " [double buffer off]";
+}
 window.RenderingMode = RenderMode.Auto;
 if (backend.Equals("Direct2D", StringComparison.OrdinalIgnoreCase))
 {
@@ -65,10 +81,20 @@ else if (backend.Equals("Vulkan", StringComparison.OrdinalIgnoreCase))
 #endif
 else if (!backend.Equals("Software", StringComparison.OrdinalIgnoreCase))
     throw new ArgumentException($"Unsupported Square backend: {backend}");
-window.Load(new CssAnimationPerfPage());
+var page = new CssAnimationPerfPage();
+window.Load(page);
 var app = new DesktopApplication(window);
 var process = Process.GetCurrentProcess();
 var frames = 0;
+var animationFrames = 0;
+var elementsAdded = 0;
+var elementsRemoved = 0;
+var document = (UIDocument)window.Document;
+Element? mutationGrid = null;
+Element? widthBox = null;
+float previousWidth = 0;
+bool widthGrowing = true;
+int mutationStartCount = 0, mutationEndCount = 0;
 var scheduled = false;
 var timing = false;
 var elapsed = 0d;
@@ -90,6 +116,15 @@ void SampleMemory()
     memorySamples++;
 }
 
+void OnAnimationFrame()
+{
+    if (elapsed > 0) return;
+    mutationGrid ??= document.GetElementById("mutation-grid") ?? throw new InvalidOperationException("Mutation grid is missing.");
+    widthBox ??= document.QuerySelector(".perf-wobble") ?? throw new InvalidOperationException("Width animation is missing.");
+    if (timing) animationFrames++;
+    UpdateMutationGrid(mutationGrid, widthBox);
+}
+
 void OnFramePresented()
 {
     if (timing) frames++;
@@ -104,7 +139,8 @@ void OnFramePresented()
         await window.Dispatcher.InvokeAsync(() =>
         {
             process.Refresh();
-            var viewport = ((Square.UI.UIDocument)window.Document).DocumentElement.Geometry.Size;
+            var viewport = document.DocumentElement.Geometry.Size;
+            mutationStartCount = mutationGrid?.Children.Count ?? 0;
             clientWidth = viewport.Width;
             clientHeight = viewport.Height;
             startCpu = process.TotalProcessorTime;
@@ -121,6 +157,7 @@ void OnFramePresented()
         await window.Dispatcher.InvokeAsync(() =>
         {
             timing = false;
+            mutationEndCount = mutationGrid?.Children.Count ?? 0;
             elapsed = Stopwatch.GetElapsedTime(startTicks).TotalSeconds;
             process.Refresh();
             cpuSeconds = (process.TotalProcessorTime - startCpu).TotalSeconds;
@@ -129,6 +166,29 @@ void OnFramePresented()
     });
 }
 
+void UpdateMutationGrid(Element grid, Element animatedBox)
+{
+    // Read the animated CSS width before layout rounds it to whole pixels. Equal samples keep their direction.
+    var text = animatedBox.Style.Get("width").AsSpan();
+    if (text.EndsWith("px", StringComparison.OrdinalIgnoreCase)) text = text[..^2];
+    var width = float.Parse(text, CultureInfo.InvariantCulture);
+    if (width != previousWidth) widthGrowing = width > previousWidth;
+    previousWidth = width;
+    if (widthGrowing)
+    {
+        var box = document.CreateElement("div");
+        box.ClassList.Add("perf-mutation");
+        grid.Children.Add(box);
+        if (timing) elementsAdded++;
+    }
+    else if (grid.Children.Count > 0)
+    {
+        grid.Children.RemoveAt(grid.Children.Count - 1);
+        if (timing) elementsRemoved++;
+    }
+}
+
+page.AnimationFrame += OnAnimationFrame;
 app.FramePresented += OnFramePresented;
 app.Run();
 if (elapsed == 0) throw new InvalidOperationException("The window closed before measurement completed.");
@@ -139,6 +199,11 @@ using (var writer = new Utf8JsonWriter(buffer))
     writer.WriteString("target", $"Square {window.RenderBackend} {(RuntimeFeature.IsDynamicCodeSupported ? "JIT" : "NativeAOT")}");
     writer.WriteNumber("seconds", elapsed);
     writer.WriteNumber("frames", frames);
+    writer.WriteNumber("animationFrames", animationFrames);
+    writer.WriteNumber("elementsAdded", elementsAdded);
+    writer.WriteNumber("elementsRemoved", elementsRemoved);
+    writer.WriteNumber("mutationStartCount", mutationStartCount);
+    writer.WriteNumber("mutationEndCount", mutationEndCount);
     writer.WriteNumber("fps", frames / elapsed);
     writer.WriteString("fpsDefinition", "FramePresented render submissions per second; not physical scanout");
     writer.WriteNumber("cpuSeconds", cpuSeconds);
@@ -154,6 +219,7 @@ using (var writer = new Utf8JsonWriter(buffer))
     writer.WriteNumber("targetFps", 60);
     writer.WriteString("startedUtc", startedUtc);
     writer.WriteString("renderMode", window.RenderingMode.ToString());
+    if (win32Software) writer.WriteBoolean("softwareDoubleBufferingEnabled", window.SoftwareDoubleBufferingEnabled);
     writer.WriteEndObject();
 }
 var json = Encoding.UTF8.GetString(buffer.GetBuffer(), 0, (int)buffer.Length);

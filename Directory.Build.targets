@@ -30,12 +30,14 @@
 
   <Target Name="ValidateSquareTargetPlatform" BeforeTargets="PrepareForBuild">
     <Error Condition="'$(SquareUnsupportedPlatform)' != ''" Text="$(SquareUnsupportedPlatform)" />
-    <Error Condition="'$(SquareTargetPlatform)' != 'Win32' and '$(SquareTargetPlatform)' != 'X11' and '$(SquareTargetPlatform)' != 'MacOS' and '$(SquareTargetPlatform)' != 'Android' and '$(SquareTargetPlatform)' != 'Browser'"
-           Text="Unsupported SquareTargetPlatform '$(SquareTargetPlatform)'. Supported values are Win32, X11, MacOS, Android, and Browser." />
+    <Error Condition="'$(SquareTargetPlatform)' != 'Win32' and '$(SquareTargetPlatform)' != 'X11' and '$(SquareTargetPlatform)' != 'Wayland' and '$(SquareTargetPlatform)' != 'MacOS' and '$(SquareTargetPlatform)' != 'Android' and '$(SquareTargetPlatform)' != 'Browser'"
+           Text="Unsupported SquareTargetPlatform '$(SquareTargetPlatform)'. Supported values are Win32, X11, Wayland, MacOS, Android, and Browser." />
     <Error Condition="'$(RuntimeIdentifier)' == 'browser-wasm' and '$(SquareTargetPlatform)' != 'Browser'"
            Text="RuntimeIdentifier 'browser-wasm' requires SquareTargetPlatform=Browser." />
-    <Error Condition="'$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.Contains('linux')) and '$(SquareTargetPlatform)' != 'X11'"
-           Text="RuntimeIdentifier '$(RuntimeIdentifier)' requires SquareTargetPlatform=X11." />
+    <Error Condition="'$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.Contains('linux')) and '$(SquareTargetPlatform)' != 'X11' and '$(SquareTargetPlatform)' != 'Wayland'"
+           Text="RuntimeIdentifier '$(RuntimeIdentifier)' requires SquareTargetPlatform=X11 or Wayland." />
+    <Error Condition="'$(SquareTargetPlatform)' == 'Wayland' and '$(RuntimeIdentifier)' != '' and !$(RuntimeIdentifier.StartsWith('linux-'))"
+           Text="SquareTargetPlatform=Wayland requires a linux-* RuntimeIdentifier (got '$(RuntimeIdentifier)')." />
     <Error Condition="'$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.StartsWith('win-')) and '$(SquareTargetPlatform)' != 'Win32'"
            Text="RuntimeIdentifier '$(RuntimeIdentifier)' requires SquareTargetPlatform=Win32." />
     <Error Condition="'$(RuntimeIdentifier)' != '' and $(RuntimeIdentifier.StartsWith('osx-')) and '$(SquareTargetPlatform)' != 'MacOS'"

@@ -16,6 +16,7 @@ internal static unsafe class VulkanSurface
             Win32VulkanRenderTarget win32 => CreateWin32(device, win32),
             Win32RenderTarget win32 => CreateWin32(device, win32.WindowHandle, win32.InstanceHandle),
             X11VulkanRenderTarget x11 => CreateX11(device, x11),
+            WaylandVulkanRenderTarget wayland => CreateWayland(device, wayland),
             AndroidVulkanRenderTarget android => CreateAndroid(device, android),
             _ => throw new VulkanException($"Unsupported native render target '{target.Kind}'.")
         };
@@ -53,6 +54,21 @@ internal static unsafe class VulkanSurface
 
         var result = ext.CreateXlibSurface(device.Instance, in createInfo, null, out var surface);
         VulkanDevice.ThrowIfFailed(result, "vkCreateXlibSurfaceKHR");
+        return surface;
+    }
+
+    private static SurfaceKHR CreateWayland(VulkanDevice device, WaylandVulkanRenderTarget target)
+    {
+        if (!device.Api.TryGetInstanceExtension(device.Instance, out KhrWaylandSurface ext))
+            throw new VulkanException("VK_KHR_wayland_surface extension not available.");
+
+        var createInfo = new WaylandSurfaceCreateInfoKHR(StructureType.WaylandSurfaceCreateInfoKhr)
+        {
+            Display = (nint*)target.DisplayHandle,
+            Surface = (nint*)target.WindowHandle
+        };
+        var result = ext.CreateWaylandSurface(device.Instance, in createInfo, null, out var surface);
+        VulkanDevice.ThrowIfFailed(result, "vkCreateWaylandSurfaceKHR");
         return surface;
     }
 

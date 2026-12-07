@@ -9,32 +9,39 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="StbTrueTypeSharp" />
     <PackageReference Include="LibTessDotNet" />
+    <PackageReference Include="HarfBuzzSharp" />
+    <PackageReference Include="HarfBuzzSharp.NativeAssets.Linux" />
 
   </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="Square.Backends.Tests" />
     <InternalsVisibleTo Include="Square.CSS.Tests" />
+    <InternalsVisibleTo Include="Square.Images" />
     <InternalsVisibleTo Include="Square.Images.Tests" />
     <InternalsVisibleTo Include="Square.Platform.Win32" />
     <InternalsVisibleTo Include="Square.Platform.X11" />
+    <InternalsVisibleTo Include="Square.Platform.Wayland" />
     <InternalsVisibleTo Include="Square.Platform.MacOS" />
     <InternalsVisibleTo Include="Square.UI.Tests" />
     <InternalsVisibleTo Include="Square.DevTools" />
     <InternalsVisibleTo Include="Square.DevTools.Tests" />
     <InternalsVisibleTo Include="Square.Backends.Skia" />
+    <InternalsVisibleTo Include="Square.Backends.AndroidCanvas" />
     <InternalsVisibleTo Include="Square.Backends.Direct2D" />
     <InternalsVisibleTo Include="Square.Extensions.CodeEditor" />
     <InternalsVisibleTo Include="Square.Backends.Vulkan" />
     <InternalsVisibleTo Include="Square.Backends.Vulkan.Tests" />
     <InternalsVisibleTo Include="Square.Backends.Godot" />
+    <InternalsVisibleTo Include="Square.Platform.Godot" />
     <InternalsVisibleTo Include="Square.Native.Html" />
   </ItemGroup>
 
   <ItemGroup>
     <None Include="ThirdParty\Yoga\THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="licenses\Square.Yoga.txt" />
+    <None Update="ThirdParty\TrueType\*.txt;ThirdParty\TrueType\LICENSE.*" Pack="true"
+          PackagePath="licenses\TrueType\%(Filename)%(Extension)" />
   </ItemGroup>
 
   <ItemGroup>

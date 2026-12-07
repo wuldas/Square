@@ -14,7 +14,10 @@ namespace Square.CSS.Engine;
 public sealed class CssEngine
 {
     private readonly List<(CssRule Rule, CssCascadeOrigin Origin)> _rules = [];
-    private readonly List<CompoundSelector> _hoverSubjectCompounds = [];
+    private readonly Dictionary<string, List<CompoundSelector>> _interactionSubjects = new(StringComparer.Ordinal)
+    {
+        ["hover"] = [], ["active"] = [], ["focus"] = [], ["focus-visible"] = []
+    };
     private readonly List<(CssStyleSheet Sheet, CssCascadeOrigin Origin)> _styleSheets = [];
     private readonly List<CssFontFaceDescriptor> _fontFaceDescriptors = [];
     private readonly Dictionary<(CssFontFaceDescriptor Descriptor, string Path), FontFace> _fontFaces = [];
@@ -103,7 +106,7 @@ public sealed class CssEngine
     private void RebuildRules()
     {
         _rules.Clear();
-        _hoverSubjectCompounds.Clear();
+        foreach (var subjects in _interactionSubjects.Values) subjects.Clear();
         HasSiblingCombinators = false;
         _inspectionOverrides = null;
         foreach (var (sheet, origin) in _styleSheets)
@@ -130,24 +133,41 @@ public sealed class CssEngine
         {
             _rules.Add((rule, origin));
             foreach (var step in rule.Selector.Steps)
-                if (ContainsElementHoverPseudoClass(step.Selector))
-                    _hoverSubjectCompounds.Add(step.Selector);
+            {
+                foreach (var (pseudo, subjects) in _interactionSubjects)
+                    if (ContainsElementPseudoClass(step.Selector, pseudo)) subjects.Add(step.Selector);
+            }
             HasSiblingCombinators |= rule.Selector.Steps.Any(step =>
                 step.Combinator is Combinator.Adjacent or Combinator.GeneralSibling);
         }
     }
 
-    internal bool HasHoverStyleDependency(Element element)
+    internal bool HasInteractionStyleDependency(Element element, string pseudo)
     {
-        foreach (var compound in _hoverSubjectCompounds)
+        foreach (var compound in _interactionSubjects[pseudo])
         {
             var specificity = default(CssSpecificity);
-            if (MatchCompound(compound, element, ref specificity, ignoreHover: true)) return true;
+            if (MatchCompound(compound, element, ref specificity, pseudo)) return true;
         }
         return false;
     }
 
-    internal bool HasHoverStyleRules => _hoverSubjectCompounds.Count > 0;
+    internal bool UsesChildListSelectors()
+    {
+        // Public selector lists are mutable. Inspect them once per child-list flush, not per child.
+        foreach (var (rule, _) in _rules)
+            foreach (var step in rule.Selector.Steps)
+            {
+                if (step.Combinator is Combinator.Adjacent or Combinator.GeneralSibling) return true;
+                foreach (var part in step.Selector.Parts)
+                    if (part.Kind == SimpleSelectorKind.PseudoClass && (part.Name.Contains('(') ||
+                        part.Name.Equals("empty", StringComparison.OrdinalIgnoreCase) ||
+                        part.Name.Equals("first-child", StringComparison.OrdinalIgnoreCase) ||
+                        part.Name.Equals("last-child", StringComparison.OrdinalIgnoreCase) ||
+                        part.Name.Equals("only-child", StringComparison.OrdinalIgnoreCase))) return true;
+            }
+        return false;
+    }
 
     private static CssFontFaceDescriptor? ParseFontFaceDescriptor(IReadOnlyList<Declaration> declarations)
     {
@@ -616,7 +636,12 @@ public sealed class CssEngine
     /// <summary>根据元素的动画属性创建动画时间线。</summary>
     /// <param name="Element">目标元素。</param>
     /// <returns>动画时间线；无有效动画返回 null。</returns>
-    public CssAnimationTimeline? CreateAnimationTimeline(Element Element)
+    public CssAnimationTimeline? CreateAnimationTimeline(Element Element) => CreateAnimationTimeline(Element, null);
+
+    internal bool HasKeyFrames => _keyFrames.Count != 0;
+
+    internal CssAnimationTimeline? CreateAnimationTimeline(Element Element,
+        Dictionary<KeyFramesRule, CssAnimationTimeline.KeyFrameTracks>? tracksByRule)
     {
         var name = Element.Style.Get("animation-name");
         if (string.IsNullOrWhiteSpace(name) || !_keyFrames.TryGetValue(name, out var keyFrames)) return null;
@@ -625,7 +650,13 @@ public sealed class CssEngine
         var iterationCount = ParseIterationCount(Element.Style.Get("animation-iteration-count"));
         var direction = Element.Style.Get("animation-direction") ?? "normal";
         var easing = ResolveEasing(Element.Style.Get("animation-timing-function"));
-        return new CssAnimationTimeline(Element, keyFrames, duration, easing, delay, iterationCount, direction);
+        CssAnimationTimeline.KeyFrameTracks? tracks = null;
+        if (tracksByRule != null && !tracksByRule.TryGetValue(keyFrames, out tracks))
+        {
+            tracks = new CssAnimationTimeline.KeyFrameTracks(keyFrames);
+            tracksByRule.Add(keyFrames, tracks);
+        }
+        return new CssAnimationTimeline(Element, keyFrames, duration, easing, delay, iterationCount, direction, tracks);
     }
 
     private static float ParseIterationCount(string? value)
@@ -721,7 +752,7 @@ public sealed class CssEngine
             {
                 var parent = current.Parent;
                 if (parent == null) return false;
-                var siblings = SelectorChildren(parent);
+                var siblings = parent.Style.SelectorSiblings;
                 var currentIndex = siblings.IndexOf(current);
                 var matchedSibling = false;
                 for (var siblingIndex = currentIndex - 1; siblingIndex >= 0; siblingIndex--)
@@ -761,7 +792,7 @@ public sealed class CssEngine
     {
         var parent = Element.Parent;
         if (parent == null) return null;
-        var siblings = SelectorChildren(parent);
+        var siblings = parent.Style.SelectorSiblings;
         var index = siblings.IndexOf(Element);
         return index > 0 ? siblings[index - 1] : null;
     }
@@ -770,7 +801,7 @@ public sealed class CssEngine
         CompoundSelector compound,
         Element Element,
         ref CssSpecificity specificity,
-        bool ignoreHover = false)
+        string? ignorePseudoClass = null)
     {
         var scrollbarPseudoIndex = compound.Parts.FindIndex(part =>
             part.Kind == SimpleSelectorKind.PseudoElement && ScrollbarPseudoElements.IsSupported(part.Name));
@@ -800,7 +831,7 @@ public sealed class CssEngine
                         specificity += new CssSpecificity(0, 1, 0);
                         break;
                     }
-                    if (ignoreHover && IsHoverPseudoClass(part.Name))
+                    if (ignorePseudoClass != null && IsStatePseudoClass(part.Name, ignorePseudoClass))
                     {
                         specificity += GetPseudoClassSpecificity(part.Name);
                         break;
@@ -821,23 +852,24 @@ public sealed class CssEngine
         return true;
     }
 
-    private static bool ContainsElementHoverPseudoClass(CompoundSelector compound)
+    private static bool ContainsElementPseudoClass(CompoundSelector compound, string name)
     {
         var scrollbarPseudoIndex = compound.Parts.FindIndex(part =>
             part.Kind == SimpleSelectorKind.PseudoElement && ScrollbarPseudoElements.IsSupported(part.Name));
         var count = scrollbarPseudoIndex < 0 ? compound.Parts.Count : scrollbarPseudoIndex;
         for (var i = 0; i < count; i++)
             if (compound.Parts[i] is { Kind: SimpleSelectorKind.PseudoClass } part &&
-                IsHoverPseudoClass(part.Name))
+                IsStatePseudoClass(part.Name, name))
                 return true;
         return false;
     }
 
-    private static bool IsHoverPseudoClass(string name)
+    private static bool IsStatePseudoClass(string name, string state)
     {
-        if (name.Equals("hover", StringComparison.OrdinalIgnoreCase)) return true;
+        if (name.Equals(state, StringComparison.OrdinalIgnoreCase)) return true;
         if (!name.StartsWith("not(", StringComparison.OrdinalIgnoreCase) || !name.EndsWith(')')) return false;
-        return name[4..^1].Trim().Equals(":hover", StringComparison.OrdinalIgnoreCase);
+        var argument = name.AsSpan(4, name.Length - 5).Trim();
+        return argument.StartsWith(":", StringComparison.Ordinal) && argument[1..].Equals(state, StringComparison.OrdinalIgnoreCase);
     }
 
     private static CssSpecificity GetPseudoClassSpecificity(string name)
@@ -895,7 +927,7 @@ public sealed class CssEngine
         {
             var argument = lower[10..^1].Trim();
             if (Element.Parent == null) return false;
-            var index = SelectorChildren(Element.Parent).IndexOf(Element) + 1;
+            var index = Element.Parent.Style.SelectorSiblings.IndexOf(Element) + 1;
             return MatchesNthChild(argument, index);
         }
 
@@ -913,9 +945,9 @@ public sealed class CssEngine
             "indeterminate" => Element.HasState(ElementState.Indeterminate),
             "open" => Element.HasState(ElementState.Open),
             "empty" => Element.ChildNodes.All(node => node is CssGeneratedPseudoElement),
-            "first-child" => Element.Parent != null && SelectorChildren(Element.Parent).FirstOrDefault() == Element,
-            "last-child" => Element.Parent != null && SelectorChildren(Element.Parent).LastOrDefault() == Element,
-            "only-child" => Element.Parent != null && SelectorChildren(Element.Parent).Count == 1,
+            "first-child" => Element.Parent?.Style.SelectorSiblings is { Count: > 0 } first && first[0] == Element,
+            "last-child" => Element.Parent?.Style.SelectorSiblings is { Count: > 0 } last && last[^1] == Element,
+            "only-child" => Element.Parent?.Style.SelectorSiblings.Count == 1,
             "root" => Element.Parent == null,
             "selection" => true,
             _ => false
@@ -1036,9 +1068,6 @@ public sealed class CssEngine
             .Select(part => part.Name.ToLowerInvariant())
             .FirstOrDefault() ?? "";
     }
-
-    private static List<Element> SelectorChildren(Element parent) =>
-        parent.Children.Where(child => child is not CssGeneratedPseudoElement).ToList();
 
     private static CssGeneratedPseudoElement EnsurePseudoElement(Element owner, string name)
     {

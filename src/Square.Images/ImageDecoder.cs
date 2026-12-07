@@ -14,6 +14,7 @@ using Square.Images.Jpeg;
 using Square.Images.Metadata;
 #endif
 #if SQUARE_IMAGES_PNG
+using Square.Graphics.Codecs;
 using Square.Images.Png;
 #endif
 #if SQUARE_IMAGES_TIFF
@@ -32,15 +33,23 @@ public static class ImageDecoder
 #endif
 
     public static ImageDocument Decode(string path, ImageDecoderOptions? options = null)
+        => Decode(path, options, CancellationToken.None);
+
+    public static ImageDocument Decode(string path, ImageDecoderOptions? options, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        cancellationToken.ThrowIfCancellationRequested();
         using var stream = File.OpenRead(path);
-        return Decode(stream, options);
+        return Decode(stream, options, cancellationToken);
     }
 
     public static ImageDocument Decode(Stream stream, ImageDecoderOptions? options = null)
+        => Decode(stream, options, CancellationToken.None);
+
+    public static ImageDocument Decode(Stream stream, ImageDecoderOptions? options, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(stream);
+        cancellationToken.ThrowIfCancellationRequested();
         if (!stream.CanRead) throw new ArgumentException("The image stream must be readable.", nameof(stream));
         options ??= new ImageDecoderOptions();
         options.Validate();
@@ -51,14 +60,27 @@ public static class ImageDecoder
         int read;
         while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             total += read;
             if (total > options.MaxEncodedBytes) throw new InvalidDataException("Encoded image exceeds the configured byte limit.");
             buffer.Write(chunk, 0, read);
         }
-        return Decode(buffer.ToArray(), options);
+        return Decode(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), options, cancellationToken);
     }
 
     public static ImageDocument Decode(ReadOnlySpan<byte> data, ImageDecoderOptions? options = null)
+        => Decode(data, options, CancellationToken.None);
+
+    public static ImageDocument Decode(ReadOnlySpan<byte> data, ImageDecoderOptions? options, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var document = DecodeCore(data, options, cancellationToken);
+        if (!cancellationToken.IsCancellationRequested) return document;
+        document.Dispose();
+        throw new OperationCanceledException(cancellationToken);
+    }
+
+    private static ImageDocument DecodeCore(ReadOnlySpan<byte> data, ImageDecoderOptions? options, CancellationToken cancellationToken)
     {
         options ??= new ImageDecoderOptions();
         options.Validate();
@@ -83,16 +105,20 @@ public static class ImageDecoder
 #endif
 
         var format = IdentifyFormat(data);
-        var bitmap = DecodeBitmap(data, format, options);
+        var bitmap = DecodeBitmap(data, format, options, cancellationToken);
         try
         {
 #if SQUARE_IMAGES_JPEG
             var orientation = format == ImageFormat.Jpeg
-                ? ExifReader.ReadJpegOrientation(data, options)
+                ? ExifReader.ReadJpegOrientation(data, options, cancellationToken)
                 : ImageOrientation.Normal;
             var applyOrientation = options.ExifOrientationPolicy == ExifOrientationPolicy.Apply;
             if (applyOrientation && orientation != ImageOrientation.Normal)
-                bitmap = ImageOrientationTransform.Apply(bitmap, orientation, options);
+            {
+                if (2L * bitmap.Pixels.Length > options.MaxDecodedBytes)
+                    throw new InvalidDataException("JPEG orientation exceeds the configured decoded byte limit.");
+                bitmap = ImageOrientationTransform.Apply(bitmap, orientation, options, cancellationToken);
+            }
 #else
             var orientation = ImageOrientation.Normal;
             const bool applyOrientation = false;
@@ -109,18 +135,18 @@ public static class ImageDecoder
     }
 
     private static Square.Graphics.Bitmap DecodeBitmap(ReadOnlySpan<byte> data, ImageFormat format,
-        ImageDecoderOptions options)
+        ImageDecoderOptions options, CancellationToken cancellationToken)
     {
         return format switch
         {
 #if SQUARE_IMAGES_PNG
-            ImageFormat.Png => PngDecoder.Decode(data, options),
+            ImageFormat.Png => PngDecoder.Decode(data, options.PngOptions),
 #endif
 #if SQUARE_IMAGES_BMP
             ImageFormat.Bmp => BmpDecoder.Decode(data, options),
 #endif
 #if SQUARE_IMAGES_JPEG
-            ImageFormat.Jpeg => JpegDecoder.Decode(data, options),
+            ImageFormat.Jpeg => JpegDecoder.Decode(data, options, cancellationToken),
 #endif
             _ => throw new InvalidDataException("Unsupported image format or the decoder was disabled at build time.")
         };

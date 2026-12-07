@@ -74,6 +74,7 @@ public sealed class AppWindow
 {
     public IntPtr NativeWindow { get; }
     public bool PowerSavingEnabled { get; set; } // 默认 true
+    public bool SoftwareDoubleBufferingEnabled { get; set; } // 默认 true，仅用于 Win32 Software 呈现
     public void LoadGlobalCss(params string[] paths);
     public void LoadGlobalCssText(params string[] css);
     public void Open(Element content, Size? size = null);
@@ -146,6 +147,8 @@ private void Cancel()
 - 每个子窗口拥有独立 `UIDocument`、Dispatcher、渲染上下文和原生消息线程。
 
 `PowerSavingEnabled` 默认开启：空闲时停止帧时钟，动画使用正常宿主节拍，延迟控件帧与光标按截止时间唤醒。关闭后恢复连续 Tick；子窗口创建时继承此设置。最小化仍停止绘制，但可处理 Dispatcher 工作。完整平台行为与自定义宿主接入见 [节能与按需调度](Power-Saving.md)。
+
+`SoftwareDoubleBufferingEnabled` 在 `Run()` 前设置，子窗口继承此设置。设为 `false` 后，Win32 Software 将完成的帧直接复制到窗口 DC。直接创建平台宿主时可设置同名的 `PlatformHostCreateInfo` 属性。
 
 ### ApplicationSession — 外部事件循环宿主
 
@@ -1845,6 +1848,8 @@ public sealed class TextLayout
 避免布局与绘制分别使用不同字体度量。Direct2D 后端使用有界 DirectWrite snapshot cache；不支持的
 布局选项返回 `false` 并整体回退 Square 默认实现。
 
+桌面 `SkiaBackendFactory.TextLayoutProvider` 提供 HarfBuzz 整形布局。使用 `UseSkiaBackend()` 的桌面应用由宿主启用该提供器。直接创建离屏上下文时，用 `using var scope = TextLayoutProviderContext.Push(factory.TextLayoutProvider);` 包住测量、显示树构建和绘制，即可让三者共用字形位置。
+
 ### IRenderBackendFactory / RenderBackendRegistry
 
 ```csharp
@@ -1978,6 +1983,9 @@ public static class ImageDecoder
     public static ImageDocument Decode(string path, ImageDecoderOptions? options = null);
     public static ImageDocument Decode(Stream stream, ImageDecoderOptions? options = null);
     public static ImageDocument Decode(ReadOnlySpan<byte> data, ImageDecoderOptions? options = null);
+    public static ImageDocument Decode(string path, ImageDecoderOptions? options, CancellationToken cancellationToken);
+    public static ImageDocument Decode(Stream stream, ImageDecoderOptions? options, CancellationToken cancellationToken);
+    public static ImageDocument Decode(ReadOnlySpan<byte> data, ImageDecoderOptions? options, CancellationToken cancellationToken);
 }
 
 public sealed class ImageDocument : IDisposable
@@ -2080,13 +2088,15 @@ image.ImageContent = document.PrimaryBitmap;
 | 格式 | 文档类型 | 支持范围 |
 |---|---|---|
 | PNG/APNG | `Still` / `Animation` | PNG 灰度、RGB、indexed、Alpha、Adam7；APNG `acTL`/`fcTL`/`fdAT`、帧矩形、时长、循环、source/over blend 和 dispose none/background/previous |
-| JPEG | `Still` | 8 位基线顺序 JPEG、灰度和 YCbCr、Huffman、采样与 Exif Orientation |
+| JPEG | `Still` | 8 位基线顺序与渐进式 JPEG，支持灰度、YCbCr 和 RGB，以及 Huffman 多扫描、重启标记和 Exif Orientation |
 | BMP | `Still` | Windows BMP，未压缩 24 位 BGR 和 32 位 BGRA，top-down / bottom-up |
 | GIF | `Still` / `Animation` | GIF87a/GIF89a 全部帧；完整逻辑画布合成、时长、循环、透明索引、全局/局部调色板、交错、12 位 LZW、disposal 0–3 |
 | ICO | `Variants` | 全部目录变体；1/4/8/24/32 位 BMP 嵌入和 PNG 嵌入；主变体选择 |
 | CUR | `Variants` | ICO 同类变体解码，并公开热点 |
 | WebP | `Still` / `Animation` | simple/VP8X 静态 VP8L、VP8 lossy 关键帧、`ALPH+VP8`，以及 `ANIM`/`ANMF` 内嵌 VP8L、VP8 或 `ALPH+VP8` 动画；EXIF Orientation、ICCP/XMP、帧矩形、时长、循环、blend 和 dispose-to-background |
 | TIFF | `Pages` | Classic TIFF 42，大小端，多 IFD 页面，未压缩/LZW/Deflate/Adobe Deflate/PackBits Strip，8 位 Predictor 2，1/8 位灰度、Palette、8 位 RGB/RGBA、ExtraSamples Alpha 与页面 Orientation |
+
+JPEG 在分配分量缓冲前，用 `MaxDecodedBytes` 检查所有补齐到块边界的系数与输出 BGRA 位图的合计字节数。应用 Exif 方向时也会检查源和目标位图的合计大小。图片加载器会将取消请求传入 JPEG 解码，在扫描、逆变换与写出像素时按行检查。
 
 NativeAOT 应用可以在构建时移除不需要的解码器。所有开关默认继承 `SquareImagesEnableAllFormats=true`，因此现有项目行为不变：
 
@@ -2252,7 +2262,9 @@ using Square.Platform.Win32;
 PlatformRegistry.Register(new Win32PlatformFactory());
 ```
 
-Windows 引用 `Square.Platform.Win32` 并注册 `Win32PlatformFactory`；Linux/X11 引用 `Square.Platform.X11` 并注册 `X11PlatformFactory`。`DesktopApplication` 不依赖具体平台实现，因此必须在 `Run()` 前完成注册。
+桌面平台包通过模块初始化器注册默认工厂。Linux Wayland 使用 `Wuldas.Square.Platform.Wayland`，也可在 `Run()` 前显式调用 `PlatformRegistry.Register(new WaylandPlatformFactory())`。Software 和 Skia 通过 SDL2 窗口表面呈现。Vulkan 从 `WaylandVulkanRenderTarget(DisplayHandle, WindowHandle)` 获取由宿主持有的 `wl_display` 和 `wl_surface`，使用 `VK_KHR_wayland_surface` 呈现。
+
+Wayland 宿主目前支持单个顶层窗口，应用内容截图可使用 `AppWindow.CaptureRendererBitmapAsync()`。`Open`、`OpenDialog` 和按进程 ID 截取窗口在此宿主上暂不支持。
 
 ### PlatformScreenshot
 
@@ -2868,11 +2880,11 @@ public enum VerticalAlignment { Top, Center, Bottom, Stretch }
 |---|---|---|
 | `BackendRegistration` | `RegisterDefaults()` | `BACKEND_SOFTWARE` 等编译常量 |
 | `Direct2DRegistration` | `Register()` / `UseDirect2DBackend()` | Windows 应用引用 `Square.Backends.Direct2D` 后显式调用 |
-| `PlatformRegistry` | `Register(new Win32PlatformFactory())` 或 `Register(new X11PlatformFactory())` | 应用在 `Run()` 前显式调用 |
+| `PlatformRegistry` | 平台包调用 `RegisterDefault(...)`，应用可调用 `Register(...)` 覆盖 | 在 `Run()` 前完成 |
 | `ExtensionRegistration` | `RegisterDefaults()` | 手动调用（引用 `Square.Extensions` 后） |
 | `MarkdownRegistration` | `RegisterDefaults()` | 手动调用（引用 `Square.Extensions.Markdown` 后） |
 
-应用代码通常不需要手动调用 `BackendRegistration`，但必须显式注册所引用的平台工厂。扩展注册器不由 `DesktopApplication` 自动调用：`Square.Extensions` 使用 `ExtensionRegistration`，Markdown 使用独立的 `MarkdownRegistration`。
+应用代码通常使用默认后端和平台工厂。扩展注册器不由 `DesktopApplication` 自动调用：`Square.Extensions` 使用 `ExtensionRegistration`，Markdown 使用独立的 `MarkdownRegistration`。
 
 ---
 
@@ -2918,6 +2930,7 @@ private void OnClick(Event e) { }
 | `Square.Platform` | `WheelInput`, `IPlatformHost`, `IPlatformFactory`, `IPlatformScreenshotProvider`, `PlatformHostCreateInfo`, `PlatformRegistry`, `PlatformScreenshot` |
 | `Square.Platform.Win32` | `Win32PlatformFactory` |
 | `Square.Platform.X11` | `X11PlatformFactory` |
+| `Square.Platform.Wayland` | `WaylandPlatformFactory` |
 | `Square.Backends.Direct2D` | `Direct2DBackendFactory`, `Direct2DRegistration`, `UseDirect2DBackend` |
 | `Square.Extensions.Routing` | `Router`, `RouterView`, `RouterLink`, `RouteLocation`, `RouteDefinition`, `INavigationHistory` |
 | `Square.Controls.Animation` | `Animation<T>`, `Clock`, `Easing` |
