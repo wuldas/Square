@@ -22,15 +22,17 @@ internal sealed class TrueTypeGridFitter
     private readonly int _verticalMetricCount;
     private readonly int _glyphCount;
     private readonly int _locationSize;
+    private readonly bool _forceIntegerPpem;
     private readonly int _ascender;
     private readonly int _descender;
     private readonly Dictionary<float, TrueTypeInterpreter?> _prepared = [];
 
-    private TrueTypeGridFitter(ReadOnlyMemory<byte> data, int offset, ReadOnlyMemory<byte> limits, int locationSize)
+    private TrueTypeGridFitter(ReadOnlyMemory<byte> data, int offset, ReadOnlyMemory<byte> limits, int locationSize, bool forceIntegerPpem)
     {
         _limits = limits;
         _glyphCount = ReadUInt16(limits.Span, 4);
         _locationSize = locationSize;
+        _forceIntegerPpem = forceIntegerPpem;
         _glyphData = FindTable(data, offset, "glyf"u8);
         _locations = FindTable(data, offset, "loca"u8);
         _metrics = FindTable(data, offset, "hmtx"u8);
@@ -65,7 +67,8 @@ internal sealed class TrueTypeGridFitter
         if (cvt.Length > 131_072 || FindTable(data, offset, "fpgm"u8).Length > 65_535 ||
             FindTable(data, offset, "prep"u8).Length > 65_535) return null;
 
-        var fitter = new TrueTypeGridFitter(data, offset, limits, format == 0 ? 2 : 4);
+        var forceIntegerPpem = (ReadUInt16(head, 16) & 0x0008) != 0;
+        var fitter = new TrueTypeGridFitter(data, offset, limits, format == 0 ? 2 : 4, forceIntegerPpem);
         var glyphCount = fitter._glyphCount;
         var metricCount = fitter._metricCount;
         return HasMetrics(fitter._metrics, metricCount, glyphCount) &&
@@ -76,6 +79,9 @@ internal sealed class TrueTypeGridFitter
     internal bool TryDraw(ushort glyph, float size, int unitsPerEm, GlyphOutline outline)
     {
         if (glyph >= _glyphCount || !GridFitEnabled(size)) return false;
+        // OpenType head.flags bit 3 requires integer ppem for both the outline and the hint program's CVT.
+        if (_forceIntegerPpem) size = RoundPixel(size);
+        if (size <= 0) return false;
         var scale = size / unitsPerEm;
         try
         {

@@ -30,6 +30,25 @@ public sealed class TrueTypeGridFitterTests
         Assert.Empty(outline.Edges);
     }
 
+    [Theory]
+    [InlineData(31.25f, 31f)]
+    [InlineData(31.5f, 32f)]
+    public void HeadFlagsDetermineWhetherGridFittingUsesIntegerPpem(float requested, float rounded)
+    {
+        byte[] align = [0x00, 0xb0, 0, 0x2f, 0x30]; // Round point 0 on Y and interpolate the contour.
+        var integer = CreateFitter(align, gridFit: true, headFlags: 8);
+        var fractional = CreateFitter(align, gridFit: true);
+        var expected = new GlyphOutline(1, 0.25f);
+        var snapped = new GlyphOutline(1, 0.25f);
+        var unsnapped = new GlyphOutline(1, 0.25f);
+
+        Assert.True(integer.TryDraw(0, rounded, 1000, expected));
+        Assert.True(integer.TryDraw(0, requested, 1000, snapped));
+        Assert.True(fractional.TryDraw(0, requested, 1000, unsnapped));
+        Assert.Equal(expected.Edges, snapped.Edges);
+        Assert.False(expected.Edges.SequenceEqual(unsnapped.Edges));
+    }
+
     [Fact]
     public void OpposingStrokeEdgesMovedOntoTheSameRowUseTheOriginalOutline()
     {
@@ -101,10 +120,12 @@ public sealed class TrueTypeGridFitterTests
         Assert.Equal(first.Edges, second.Edges);
     }
 
-    private static TrueTypeGridFitter CreateFitter(byte[] instructions, bool gridFit, byte[]? composite = null, byte[]? prep = null)
+    private static TrueTypeGridFitter CreateFitter(byte[] instructions, bool gridFit, byte[]? composite = null, byte[]? prep = null,
+        short headFlags = 0)
     {
         var glyphCount = composite == null ? (short)1 : (short)2;
         var head = new byte[54];
+        Write(head, 16, headFlags);
         Write(head, 50, 1); // long loca offsets
         var hhea = new byte[36];
         Write(hhea, 4, 800);
