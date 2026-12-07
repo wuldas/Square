@@ -1,12 +1,12 @@
 # Square
 
-Square 是一个用 C# 编写的跨平台桌面 UI 框架，主要在 Windows 和使用 X11 的 Linux 上验证，也可在 macOS 上运行。项目处于实验阶段，API 和模板语法可能调整。
+Square 是一个用 C# 编写的跨平台桌面 UI 框架，支持 Windows、Linux（X11 和实验性的原生 Wayland 宿主）及 macOS。项目处于实验阶段，API 和模板语法可能调整。
 
 Square 提供两种组件模板。`.sqv` 借鉴 Vue 的写法，`.sqx` 使用 Square 自己的语法。模板用标签描述界面结构，用 C# 编写逻辑，用 CSS 定义样式。构建时模板会编译为 C# 组件，运行时由 Square 绘制界面。
 
 ## 创建独立应用
 
-安装 .NET 10 SDK 后，在准备存放新项目的目录运行下面的命令。Linux 桌面需要 X11 会话和 `libX11`。[下载 .NET 10 SDK](<https://dotnet.microsoft.com/download/dotnet/10.0>)
+安装 .NET 10 SDK 后，在准备存放新项目的目录运行下面的命令。以下已发布的 0.3.2 模板在 Linux 上使用 X11 会话和 `libX11`。[下载 .NET 10 SDK](<https://dotnet.microsoft.com/download/dotnet/10.0>)
 
 ```bash
 dotnet new install Wuldas.Square.Templates@0.3.2
@@ -77,6 +77,12 @@ dotnet run --project MyApp
 
 ```bash
 dotnet run --project samples/Square.Sample.Vue/Square.Sample.Vue.csproj
+```
+
+在 Linux Wayland 会话中，安装带 Wayland 驱动的 SDL 2.26 或更新的 2.x 运行库（Debian / Ubuntu 包名 `libsdl2-2.0-0`），然后从源码运行同一示例。Linux 构建默认选择 X11。
+
+```bash
+dotnet run --project samples/Square.Sample.Vue -p:SquareTargetPlatform=Wayland
 ```
 
 开发时可用 `dotnet watch` 在 Debug 模式下热更新 C#、模板和组件样式。在此示例中，修改模板结构会保留根组件的状态。内部控件会重建，焦点或滚动位置可能重置。[热更新用法](<docs/Getting-Started.md#33-构建和运行>)

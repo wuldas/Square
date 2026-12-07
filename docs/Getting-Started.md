@@ -11,6 +11,7 @@
 
 - [.NET SDK 10](https://dotnet.microsoft.com/download/dotnet/10.0)
 - 桌面宿主：Windows / Win32、Linux / X11、macOS；这三个平台均已通过 `v0.1.0` 的 CI 验收。
+- 源码版还提供 Linux / Wayland 宿主，需要 Wayland 会话及带 Wayland 视频驱动的 SDL 2.26+（2.x）。Debian / Ubuntu 的运行库包名为 `libsdl2-2.0-0`。
 - Android 为可选的 Experimental 平台，额外需要 Android workload、Android SDK 和 JDK 17；仅开发桌面应用不需要安装它们。
 
 ```bash
@@ -58,7 +59,7 @@ MyApp/
 | `--platforms` | `desktop` | `desktop`、`android` 或 `desktop,android` |
 | `--application-id` | 根据项目名生成 | Android 包 ID；可显式指定，例如 `com.example.myapp` |
 
-平台按 RID 或当前操作系统自动选择，也可用 `-p:SquareTargetPlatform=Win32` 显式选择；另外三个值为 `X11`、`MacOS`、`Android`。桌面使用 `net10.0`，Android 使用 `net10.0-android`；每次只选择一个 TFM，`obj` / `bin` 按平台隔离。包含桌面与 Android 的项目默认仍构建桌面，不会为桌面还原请求 Android workload。
+平台按 RID 或当前操作系统自动选择，Linux 默认为 `X11`。源码版及配套本地模板可通过 `-p:SquareTargetPlatform=Wayland` 构建原生 Wayland 应用，交叉发布时同样使用 `linux-*` RID。其余目标为 `Win32`、`MacOS` 和 `Android`。桌面使用 `net10.0`，Android 使用 `net10.0-android`。每次只选择一个 TFM，`obj` / `bin` 按平台隔离。包含桌面与 Android 的项目默认仍构建桌面，不会为桌面还原请求 Android workload。
 
 新增组件：
 
@@ -151,7 +152,7 @@ Linux / macOS 分别使用 `linux-x64` / `osx-x64`，并安装对应 NativeAOT �
 
 ### 2.5 框架开发者：验证本地修改
 
-只有修改框架、编译器或模板源码时才需要本地包源。以下在 Square 仓库根目录执行，仅打包 Windows 桌面所需的包；Linux / macOS 分别将平台项目换为 `Square.Platform.X11` / `Square.Platform.MacOS`：
+只有修改框架、编译器或模板源码时才需要本地包源。以下在 Square 仓库根目录打包 Windows 桌面所需的包。Linux 将平台项目换为 `Square.Platform.X11` 或 `Square.Platform.Wayland`，macOS 使用 `Square.Platform.MacOS`。
 
 ```bash
 dotnet pack src/Square/Square.csproj -c Release -o artifacts/template-feed
@@ -183,7 +184,7 @@ dotnet new square -n LocalApp -o ../LocalApp
 
 验证时使用独立的 `NUGET_PACKAGES` 目录，避免已缓存的同版本正式包掩盖本地修改。验证 Android 还需打包 `Square.Backends.Vulkan`、`Square.Backends.AndroidCanvas` 和 `Square.Platform.Android`，各命令附加 `-p:SquareTargetPlatform=Android`。完整发布包构建及版本标签流程见 [README 的 NuGet 发布说明](../README.md#nuget-发布)。
 
-框架开发者可用 `pwsh -File templates/Verify-Templates.ps1 -Platform Win32` 验收本地打包、独立模板安装、仓库外还原、组件生成、资源发布和 NativeAOT 点击截图；Linux / macOS 使用 `X11` / `MacOS`，Android 使用 `Android` 验证两种语法的单项目构建。
+框架开发者可用 `pwsh -File templates/Verify-Templates.ps1 -Platform Win32` 验收本地打包、独立模板安装、仓库外还原、组件生成、资源发布和 NativeAOT 点击截图。Linux 选择 `X11` 或在 Wayland 会话中选择 `Wayland`。macOS 使用 `MacOS`，Android 使用 `Android` 验证两种语法的单项目构建。
 
 ---
 
@@ -879,9 +880,10 @@ dotnet build -p:SquareEmitCompilerGeneratedFiles=true
 |---|---|
 | `PLATFORM_WIN32` | Win32 窗口宿主 |
 | `PLATFORM_X11` | X11 窗口宿主 |
+| `PLATFORM_WAYLAND` | Wayland 窗口宿主 |
 | `BACKEND_SOFTWARE` | 纯 C# 软件渲染器 |
 
-`DesktopApplication` 在运行时注册默认软件后端和控件。具体平台位于独立程序集，引用 `Square.Platform.Win32` 或 `Square.Platform.X11` 后会自动成为默认平台；高级宿主仍可通过 `PlatformRegistry.Register(...)` 显式覆盖。
+`DesktopApplication` 在运行时注册默认软件后端和控件。桌面平台包自动注册对应工厂。高级宿主可通过 `PlatformRegistry.Register(...)` 显式覆盖。
 
 ### 15.4 启用 DevTools
 

@@ -75,11 +75,15 @@ internal sealed unsafe class VulkanDevice : IDisposable
             ApiVersion = Vk.Version11
         };
 
-        var extensions = new List<string> { KhrSurface.ExtensionName };
-        // Add platform-specific surface extensions
-        if (OperatingSystem.IsAndroid()) extensions.Add(KhrAndroidSurface.ExtensionName);
-        else if (OperatingSystem.IsWindows()) extensions.Add("VK_KHR_win32_surface");
-        else extensions.Add("VK_KHR_xlib_surface");
+        var platformExtension = _nativeTarget.Kind switch
+        {
+            NativeRenderTargetKind.Win32 or NativeRenderTargetKind.Win32Vulkan => KhrWin32Surface.ExtensionName,
+            NativeRenderTargetKind.X11Vulkan => KhrXlibSurface.ExtensionName,
+            NativeRenderTargetKind.WaylandVulkan => KhrWaylandSurface.ExtensionName,
+            NativeRenderTargetKind.AndroidVulkan => KhrAndroidSurface.ExtensionName,
+            _ => throw new VulkanException($"Unsupported native render target '{_nativeTarget.Kind}'.")
+        };
+        var extensions = new List<string> { KhrSurface.ExtensionName, platformExtension };
 
         var available = GetAvailableInstanceExtensions();
 

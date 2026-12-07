@@ -119,6 +119,12 @@ internal interface IPlatformNativeWindow
     IntPtr Handle { get; }
 }
 
+// Some compositors need the drag region during native hit testing, before dispatching a button press.
+internal interface IPlatformTitleBarHitTest
+{
+    Func<Point, bool>? IsDraggableTitleBar { get; set; }
+}
+
 /// <summary>鼠标动作。</summary>
 public enum MouseAction
 {

@@ -50,6 +50,7 @@
 
     <DefineConstants Condition="'$(SquareTargetPlatform)' == 'Win32'">$(DefineConstants);PLATFORM_WIN32;BACKEND_SOFTWARE</DefineConstants>
     <DefineConstants Condition="'$(SquareTargetPlatform)' == 'X11'">$(DefineConstants);PLATFORM_X11;BACKEND_SOFTWARE</DefineConstants>
+    <DefineConstants Condition="'$(SquareTargetPlatform)' == 'Wayland'">$(DefineConstants);PLATFORM_WAYLAND;BACKEND_SOFTWARE</DefineConstants>
     <DefineConstants Condition="'$(SquareTargetPlatform)' == 'MacOS'">$(DefineConstants);PLATFORM_MACOS;BACKEND_SOFTWARE</DefineConstants>
     <DefineConstants Condition="'$(SquareTargetPlatform)' == 'Android'">$(DefineConstants);PLATFORM_ANDROID;BACKEND_SOFTWARE</DefineConstants>
   </PropertyGroup>

@@ -469,6 +469,8 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         host.RenderRequested += RequestRender;
         host.StateChanged += HandleHostStateChanged;
         host.FrameDelayQuery = () => NextFrameDelay;
+        if (host is IPlatformTitleBarHitTest chrome)
+            chrome.IsDraggableTitleBar = point => !_inspectorModeEnabled && IsDraggableTitleBar(point, HitTest(point));
         Dispatcher.WorkAvailable += NotifyFrameRequested;
         _document.Context.Reconciler.WorkAvailable += NotifyFrameRequested;
     }
@@ -485,6 +487,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         host.RenderRequested -= RequestRender;
         host.StateChanged -= HandleHostStateChanged;
         host.FrameDelayQuery = null;
+        if (host is IPlatformTitleBarHitTest chrome) chrome.IsDraggableTitleBar = null;
         Dispatcher.WorkAvailable -= NotifyFrameRequested;
         _document.Context.Reconciler.WorkAvailable -= NotifyFrameRequested;
     }
@@ -1976,8 +1979,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
             (_document.GetPointerCapture(moveInput.PointerId) ?? hit) is { } moveTarget)
             moveTarget.DispatchTrusted(StandardEvents.CreatePointerMove(moveInput));
 
-        if (action == MouseAction.Down && MainWindow.TitleStyle == TitleStyle.Custom &&
-            _document.Head.Geometry.Contains(point) && !IsInteractiveTitleBarElement(hit))
+        if (action == MouseAction.Down && IsDraggableTitleBar(point, hit))
         {
             MainWindow.BeginMoveAsync().GetAwaiter().GetResult();
             return;
@@ -2318,6 +2320,9 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
 
         return FindUserSelectRoot(hit) != null ? CursorKind.Text : CursorKind.Arrow;
     }
+
+    private bool IsDraggableTitleBar(Point point, Element? hit) => MainWindow.TitleStyle == TitleStyle.Custom &&
+        _document.Head.Geometry.Contains(point) && !IsInteractiveTitleBarElement(hit);
 
     private static bool IsInteractiveTitleBarElement(Element? hit)
     {

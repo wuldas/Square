@@ -8,6 +8,8 @@ using Square.Platform;
 using Square.Platform.Win32;
 #elif PLATFORM_X11
 using Square.Platform.X11;
+#elif PLATFORM_WAYLAND
+using Square.Platform.Wayland;
 #endif
 using Xunit;
 
@@ -408,8 +410,10 @@ public sealed class RealVulkanCanvasFeatureTests
             return new Win32PlatformFactory();
 #elif PLATFORM_X11
             return new X11PlatformFactory();
+#elif PLATFORM_WAYLAND
+            return new WaylandPlatformFactory();
 #else
-            throw new PlatformNotSupportedException("Real Vulkan canvas tests require Win32 or X11.");
+            throw new PlatformNotSupportedException("Real Vulkan canvas tests require Win32, X11 or Wayland.");
 #endif
         }
     }

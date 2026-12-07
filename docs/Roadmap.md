@@ -151,6 +151,8 @@ M2 与架构重建已完成，`.sqv` 前端、扩展模块、截图、PNG、文�
 
 ## 9. M5 跨平台桌面进度
 
+[~] Linux / Wayland 宿主可通过 `SquareTargetPlatform=Wayland` 选择。已接入 SDL2 原生 Wayland 顶层窗口、鼠标/键盘/滚轮、文本提交、剪贴板、DPI 缩放、Software / Skia 位图呈现和 Vulkan Wayland surface。原生子窗口及 IME 预编辑尚待支持。
+
 [~] Linux / X11 平台宿主：窗口、消息循环、鼠标/键盘/滚轮、剪贴板（CLIPBOARD + PRIMARY 中键粘贴）、XIM/XIC 文本输入、Software Renderer 通过 `XPutImage` 上屏、原生 Vulkan surface/swapchain/present、构建层 `PLATFORM_X11` 裁剪与交叉发布、Xft/物理 DPI fallback、可选 XRandR 刷新率调度 ✓ / 完整 IME preedit 与候选窗定位、多显示器动态 DPI 待完善
 [~] 跨平台字形栅格化已统一使用 HarfBuzz 和 C# 灰度覆盖率。静态 TrueType 支持 C# 网格拟合，可变 TrueType 和 CFF 使用原始轮廓。字体回退按脚本（CJK/日/韩）映射到 Noto/Source Han，Fontconfig 集成待实现。
 [~] macOS 平台宿主：AppKit 窗口、主线程事件泵、鼠标/键盘/滚轮、Software Renderer 上屏、动态尺寸/Retina scale、窗口状态、Unicode 剪贴板与基于 `NSTextView` 的 IME composition/candidate rect 已落地 ✓ / 真实 macOS 交互回归和多显示器动态 DPI 持续验收待完成

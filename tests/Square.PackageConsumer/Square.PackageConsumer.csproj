@@ -12,6 +12,7 @@
     <PackageReference Include="Wuldas.Square.Images" />
     <PackageReference Include="Wuldas.Square.Platform.Win32" Condition="'$(SquareTargetPlatform)' == 'Win32'" />
     <PackageReference Include="Wuldas.Square.Platform.X11" Condition="'$(SquareTargetPlatform)' == 'X11'" />
+    <PackageReference Include="Wuldas.Square.Platform.Wayland" Condition="'$(SquareTargetPlatform)' == 'Wayland'" />
     <PackageReference Include="Wuldas.Square.Platform.MacOS" Condition="'$(SquareTargetPlatform)' == 'MacOS'" />
   </ItemGroup>
   <ItemGroup>

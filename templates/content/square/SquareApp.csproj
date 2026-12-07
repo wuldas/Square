@@ -50,6 +50,7 @@
     <PackageReference Include="Wuldas.Square.Compiler" Version="0.3.2" PrivateAssets="all" />
     <PackageReference Include="Wuldas.Square.Platform.Win32" Version="0.3.2" Condition="'$(SquareTargetPlatform)' == 'Win32'" />
     <PackageReference Include="Wuldas.Square.Platform.X11" Version="0.3.2" Condition="'$(SquareTargetPlatform)' == 'X11'" />
+    <PackageReference Include="Wuldas.Square.Platform.Wayland" Version="0.3.2" Condition="'$(SquareTargetPlatform)' == 'Wayland'" />
     <PackageReference Include="Wuldas.Square.Platform.MacOS" Version="0.3.2" Condition="'$(SquareTargetPlatform)' == 'MacOS'" />
     <PackageReference Include="Wuldas.Square.Platform.Android" Version="0.3.2" Condition="'$(SquareTargetPlatform)' == 'Android'" />
   </ItemGroup>
@@ -67,16 +68,16 @@
   </ItemGroup>
 
   <Target Name="ValidateSquareProject" BeforeTargets="Restore;PrepareForBuild;_GenerateRestoreGraphProjectEntry">
-    <Error Condition="'$(SquareTargetPlatform)' != 'Win32' and '$(SquareTargetPlatform)' != 'X11' and '$(SquareTargetPlatform)' != 'MacOS' and '$(SquareTargetPlatform)' != 'Android'"
-           Text="SquareTargetPlatform must be Win32, X11, MacOS, or Android." />
+    <Error Condition="'$(SquareTargetPlatform)' != 'Win32' and '$(SquareTargetPlatform)' != 'X11' and '$(SquareTargetPlatform)' != 'Wayland' and '$(SquareTargetPlatform)' != 'MacOS' and '$(SquareTargetPlatform)' != 'Android'"
+           Text="SquareTargetPlatform must be Win32, X11, Wayland, MacOS, or Android." />
     <Error Condition="'$(SquareTargetPlatform)' == 'Android' and '$(_SquareIncludedPlatforms)' == 'desktop'"
            Text="This project does not include Android. Generate with --platforms android or --platforms desktop,android." />
     <Error Condition="'$(SquareTargetPlatform)' != 'Android' and '$(_SquareIncludedPlatforms)' == 'android'"
            Text="This project does not include desktop. Generate with --platforms desktop or --platforms desktop,android." />
     <Error Condition="'$(RuntimeIdentifier)' != '' and '$(SquareTargetPlatform)' == 'Win32' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(RuntimeIdentifier)', '^win-'))"
            Text="RuntimeIdentifier '$(RuntimeIdentifier)' does not match SquareTargetPlatform=Win32; use a win-* RID or select the matching platform." />
-    <Error Condition="'$(RuntimeIdentifier)' != '' and '$(SquareTargetPlatform)' == 'X11' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(RuntimeIdentifier)', '^linux(-musl)?-'))"
-           Text="RuntimeIdentifier '$(RuntimeIdentifier)' does not match SquareTargetPlatform=X11; use a linux-* RID or select the matching platform." />
+    <Error Condition="'$(RuntimeIdentifier)' != '' and ('$(SquareTargetPlatform)' == 'X11' or '$(SquareTargetPlatform)' == 'Wayland') and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(RuntimeIdentifier)', '^linux(-musl)?-'))"
+           Text="RuntimeIdentifier '$(RuntimeIdentifier)' does not match SquareTargetPlatform=$(SquareTargetPlatform). Use a linux-* RID or select the matching platform." />
     <Error Condition="'$(RuntimeIdentifier)' != '' and '$(SquareTargetPlatform)' == 'MacOS' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(RuntimeIdentifier)', '^osx-'))"
            Text="RuntimeIdentifier '$(RuntimeIdentifier)' does not match SquareTargetPlatform=MacOS; use an osx-* RID or select the matching platform." />
     <Error Condition="'$(RuntimeIdentifier)' != '' and '$(SquareTargetPlatform)' == 'Android' and !$([System.Text.RegularExpressions.Regex]::IsMatch('$(RuntimeIdentifier)', '^android-'))"

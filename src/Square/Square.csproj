@@ -22,6 +22,7 @@
     <InternalsVisibleTo Include="Square.Images.Tests" />
     <InternalsVisibleTo Include="Square.Platform.Win32" />
     <InternalsVisibleTo Include="Square.Platform.X11" />
+    <InternalsVisibleTo Include="Square.Platform.Wayland" />
     <InternalsVisibleTo Include="Square.Platform.MacOS" />
     <InternalsVisibleTo Include="Square.UI.Tests" />
     <InternalsVisibleTo Include="Square.DevTools" />

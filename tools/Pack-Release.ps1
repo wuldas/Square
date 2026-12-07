@@ -22,6 +22,7 @@ $projects = Get-ChildItem (Join-Path $repo 'src/*/*.csproj') | Where-Object {
 foreach ($project in $projects) {
     $platform = switch ($project.BaseName) {
         'Square.Platform.X11' { 'X11' }
+        'Square.Platform.Wayland' { 'Wayland' }
         'Square.Platform.MacOS' { 'MacOS' }
         'Square.Platform.Android' { 'Android' }
         'Square.Backends.AndroidCanvas' { 'Android' }

@@ -2207,7 +2207,9 @@ using Square.Platform.Win32;
 PlatformRegistry.Register(new Win32PlatformFactory());
 ```
 
-Windows 引用 `Square.Platform.Win32` 并注册 `Win32PlatformFactory`；Linux/X11 引用 `Square.Platform.X11` 并注册 `X11PlatformFactory`。`DesktopApplication` 不依赖具体平台实现，因此必须在 `Run()` 前完成注册。
+桌面平台包通过模块初始化器注册默认工厂。Linux Wayland 使用 `Wuldas.Square.Platform.Wayland`，也可在 `Run()` 前显式调用 `PlatformRegistry.Register(new WaylandPlatformFactory())`。Software 和 Skia 通过 SDL2 窗口表面呈现。Vulkan 从 `WaylandVulkanRenderTarget(DisplayHandle, WindowHandle)` 获取由宿主持有的 `wl_display` 和 `wl_surface`，使用 `VK_KHR_wayland_surface` 呈现。
+
+Wayland 宿主目前支持单个顶层窗口，应用内容截图可使用 `AppWindow.CaptureRendererBitmapAsync()`。`Open`、`OpenDialog` 和按进程 ID 截取窗口在此宿主上暂不支持。
 
 ### PlatformScreenshot
 
@@ -2823,11 +2825,11 @@ public enum VerticalAlignment { Top, Center, Bottom, Stretch }
 |---|---|---|
 | `BackendRegistration` | `RegisterDefaults()` | `BACKEND_SOFTWARE` 等编译常量 |
 | `Direct2DRegistration` | `Register()` / `UseDirect2DBackend()` | Windows 应用引用 `Square.Backends.Direct2D` 后显式调用 |
-| `PlatformRegistry` | `Register(new Win32PlatformFactory())` 或 `Register(new X11PlatformFactory())` | 应用在 `Run()` 前显式调用 |
+| `PlatformRegistry` | 平台包调用 `RegisterDefault(...)`，应用可调用 `Register(...)` 覆盖 | 在 `Run()` 前完成 |
 | `ExtensionRegistration` | `RegisterDefaults()` | 手动调用（引用 `Square.Extensions` 后） |
 | `MarkdownRegistration` | `RegisterDefaults()` | 手动调用（引用 `Square.Extensions.Markdown` 后） |
 
-应用代码通常不需要手动调用 `BackendRegistration`，但必须显式注册所引用的平台工厂。扩展注册器不由 `DesktopApplication` 自动调用：`Square.Extensions` 使用 `ExtensionRegistration`，Markdown 使用独立的 `MarkdownRegistration`。
+应用代码通常使用默认后端和平台工厂。扩展注册器不由 `DesktopApplication` 自动调用：`Square.Extensions` 使用 `ExtensionRegistration`，Markdown 使用独立的 `MarkdownRegistration`。
 
 ---
 
@@ -2870,6 +2872,7 @@ private void OnClick(Event e) { }
 | `Square.Platform` | `WheelInput`, `IPlatformHost`, `IPlatformFactory`, `IPlatformScreenshotProvider`, `PlatformHostCreateInfo`, `PlatformRegistry`, `PlatformScreenshot` |
 | `Square.Platform.Win32` | `Win32PlatformFactory` |
 | `Square.Platform.X11` | `X11PlatformFactory` |
+| `Square.Platform.Wayland` | `WaylandPlatformFactory` |
 | `Square.Backends.Direct2D` | `Direct2DBackendFactory`, `Direct2DRegistration`, `UseDirect2DBackend` |
 | `Square.Extensions.Routing` | `Router`, `RouterView`, `RouterLink`, `RouteLocation`, `RouteDefinition`, `INavigationHistory` |
 | `Square.Controls.Animation` | `Animation<T>`, `Clock`, `Easing` |
