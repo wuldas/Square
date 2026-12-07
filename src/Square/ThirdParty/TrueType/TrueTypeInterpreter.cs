@@ -56,6 +56,8 @@ namespace Square.ThirdParty.TrueType
 
         public bool GridFittingEnabled => !this.inhibitGridFitting;
 
+        private bool BothAxesInterpolated => this.iupXCalled && this.iupYCalled;
+
         public TrueTypeInterpreter(int maxStack, int maxStorage, int maxFunctions, int maxInstructionDefs, int maxTwilightPoints)
         {
             this.stack = new ExecutionStack(maxStack);
@@ -585,11 +587,10 @@ namespace Square.ThirdParty.TrueType
                         // prevents dents in e.g. Arial-Regular's `D' and `G' glyphs at
                         // various sizes.
                         // https://github.com/freetype/freetype/blob/3ab1875cd22536b3d715b3b104b7fb744b9c25c5/src/truetype/ttinterp.h#L298
-                        bool postIUP = this.iupXCalled && this.iupYCalled;
                         for (int i = 0; i < this.state.Loop; i++)
                         {
                             int index = this.stack.Pop();
-                            if (postIUP)
+                            if (this.BothAxesInterpolated)
                             {
                                 continue;
                             }
@@ -606,7 +607,7 @@ namespace Square.ThirdParty.TrueType
                     {
                         int end = this.stack.Pop();
                         int start = this.stack.Pop();
-                        if (this.iupXCalled && this.iupYCalled) break;
+                        if (this.BothAxesInterpolated) break;
                         this.CheckIndex(start, this.points.Current.Length);
                         this.CheckIndex(end, this.points.Current.Length);
                         this.ConsumeWork(Math.Max(0, end - start + 1));
@@ -1280,7 +1281,6 @@ namespace Square.ThirdParty.TrueType
                         // SHPIX and DELTAP don't execute unless moving a composite on the
                         // y axis or moving a previously y touched point.
                         // https://github.com/freetype/freetype/blob/3ab1875cd22536b3d715b3b104b7fb744b9c25c5/src/truetype/ttinterp.h#L298
-                        bool postIUP = this.iupXCalled && this.iupYCalled;
                         bool composite = this.isComposite;
                         int last = this.stack.Pop();
                         for (int i = 1; i <= last; i++)
@@ -1313,7 +1313,7 @@ namespace Square.ThirdParty.TrueType
                                 // SHPIX and DELTAP don't execute unless moving a composite on the
                                 // y axis or moving a previously y touched point.
                                 TouchState state = this.zp0.TouchState[pointIndex];
-                                if (!postIUP && ((composite && this.state.Freedom.Y != 0) || ((state & TouchState.Y) == TouchState.Y)))
+                                if (!this.BothAxesInterpolated && ((composite && this.state.Freedom.Y != 0) || ((state & TouchState.Y) == TouchState.Y)))
                                 {
                                     this.MovePoint(this.zp0, pointIndex, F26Dot6ToFloat(amount));
                                 }
@@ -1692,7 +1692,7 @@ namespace Square.ThirdParty.TrueType
             }
 
             float distance = this.Project(zone.GetCurrent(point) - zone.GetOriginal(point));
-            return distance * this.state.Freedom / this.fdotp;
+            return this.GrayscaleDisplacement(distance * this.state.Freedom / this.fdotp);
         }
 
         private TouchState GetTouchState()
@@ -1713,7 +1713,6 @@ namespace Square.ThirdParty.TrueType
 
         private void ShiftPoints(Vector2 displacement, bool byPixels)
         {
-            bool postIUP = this.iupXCalled && this.iupYCalled;
             bool inTwilight = this.zp0.IsTwilight || this.zp1.IsTwilight || this.zp2.IsTwilight;
             if (byPixels) displacement.X = 0;
             for (int i = 0; i < this.state.Loop; i++)
@@ -1723,7 +1722,7 @@ namespace Square.ThirdParty.TrueType
                 if (byPixels && !inTwilight)
                 {
                     bool touchedY = (this.zp2.TouchState[pointIndex] & TouchState.Y) != 0;
-                    if (postIUP || !(touchedY || (this.isComposite && this.state.Freedom.Y != 0))) continue;
+                    if (this.BothAxesInterpolated || !(touchedY || (this.isComposite && this.state.Freedom.Y != 0))) continue;
                 }
                 this.MovePoint(this.zp2, pointIndex, displacement);
             }
@@ -1739,8 +1738,16 @@ namespace Square.ThirdParty.TrueType
             // Grayscale hinting preserves horizontal positioning on simple glyphs. Touch flags
             // still follow the freedom vector so IUP can interpolate each axis independently.
             if (!this.isComposite) displacement.X = 0;
-            zone.Current[index].Point += displacement;
+            zone.Current[index].Point += this.GrayscaleDisplacement(displacement);
             zone.TouchState[index] |= this.GetTouchState();
+        }
+
+        private Vector2 GrayscaleDisplacement(Vector2 displacement)
+        {
+            // Late pixel-pattern adjustments can flatten curves after IUP has fitted both axes.
+            // Keep the fitted heights while still executing the instruction and marking touches.
+            if (this.BothAxesInterpolated) displacement.Y = 0;
+            return displacement;
         }
 
         private float Round(float value)
@@ -1836,6 +1843,7 @@ namespace Square.ThirdParty.TrueType
 
         private void InterpolateUntouchedPoints(bool horizontal)
         {
+            if (this.BothAxesInterpolated) return;
             this.ConsumeWork(Math.Max(0, this.points.Current.Length - 4));
             this.iupXCalled |= horizontal;
             this.iupYCalled |= !horizontal;

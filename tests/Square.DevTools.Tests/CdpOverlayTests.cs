@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using Square.Controls;
 using Square.DevTools;
+using Square.Hosting;
 using Xunit;
 
 namespace Square.DevTools.Tests;
@@ -97,6 +98,49 @@ public sealed class CdpOverlayTests
     // ------------------------------------------------------------------
     // Real native application behavior through InspectionTestHost.
     // ------------------------------------------------------------------
+
+    [Fact]
+    public async Task ScreencastMirrorsConfirmedHoverAndClearsWhenChromeStopsRequestingTheBox()
+    {
+        using var host = CreateHost();
+        await using var server = StartInspectableServer(host);
+        using var connection = new CdpConnection();
+        await connection.ConnectAsync(server);
+        var (nodeId, _, center) = await RequestButtonIds(connection, server);
+        using var overlay = await connection.RequestAsync("Overlay.enable");
+        using var start = await connection.RequestAsync("Page.startScreencast", new { format = "png" });
+        var firstFrame = await AcknowledgeFrameAsync();
+        var originalPixel = await ReadNativePixelAsync();
+
+        using var measure = await connection.RequestAsync("DOM.getBoxModel", new { nodeId });
+        Assert.Equal(originalPixel, await ReadNativePixelAsync());
+        await AcknowledgeFrameAsync();
+        using var hover = await connection.RequestAsync("DOM.getBoxModel", new { nodeId });
+        Assert.NotEqual(originalPixel, await ReadNativePixelAsync());
+
+        // Chrome draws its own box. Its stream should still have the original pixels.
+        Assert.Equal(firstFrame, await AcknowledgeFrameAsync());
+        using var held = await connection.RequestAsync("DOM.getBoxModel", new { nodeId });
+        Assert.NotEqual(originalPixel, await ReadNativePixelAsync());
+        for (var i = 0; i < 3; i++) await AcknowledgeFrameAsync();
+        Assert.Equal(originalPixel, await ReadNativePixelAsync());
+
+        async Task<byte[]> AcknowledgeFrameAsync()
+        {
+            using var message = await connection.ReceiveEventAsync("Page.screencastFrame");
+            var frame = message.RootElement.GetProperty("params");
+            using var ack = await connection.RequestAsync("Page.screencastFrameAck", new { sessionId = frame.GetProperty("sessionId").GetInt32() });
+            return frame.GetProperty("data").GetBytesFromBase64();
+        }
+
+        async Task<uint> ReadNativePixelAsync()
+        {
+            await host.InvokeAsync(() => host.Application.ProcessSessionFrame());
+            var frame = await host.Window.CapturePresentedFrameAsync(CancellationToken.None);
+            using var image = Assert.IsType<PresentedFrame>(frame).Image;
+            return BitConverter.ToUInt32(image.GetPixel((int)center.X, (int)center.Y));
+        }
+    }
 
     [Fact]
     public async Task InspectModeSelectionReachesOwnerAndEscapeCancels()

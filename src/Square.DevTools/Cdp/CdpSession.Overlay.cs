@@ -25,6 +25,7 @@ internal sealed partial class CdpSession
             await SendErrorAsync(id, -32000, "Node not found.", cancellationToken);
             return;
         }
+        _screencast?.ResetHover();
         _overlayEnabled = true;
         await SendEmptyResultAsync(id, cancellationToken);
     }
@@ -50,6 +51,7 @@ internal sealed partial class CdpSession
         var options = ParseHighlightConfig(parameters);
         var enabled = mode != "none";
         await _window.SetInspectorModeAsync(enabled, options, _ownerId, cancellationToken).WaitAsync(cancellationToken);
+        _screencast?.ResetHover();
         if (enabled) _overlayEnabled = true;
         await SendEmptyResultAsync(id, cancellationToken);
     }

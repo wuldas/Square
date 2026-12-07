@@ -227,6 +227,14 @@ public sealed class AppWindow : IRenderBackendApplication
     public event Action<Size>? SizeChanged;
     /// <summary>窗口状态变化时触发。</summary>
     public event Action<AppWindowState>? StateChanged;
+    private long _presentedFrameNumber;
+    internal long PresentedFrameNumber => Interlocked.Read(ref _presentedFrameNumber);
+    internal event Action? FramePresented;
+    internal void NotifyFramePresented()
+    {
+        Interlocked.Increment(ref _presentedFrameNumber);
+        FramePresented?.Invoke();
+    }
     /// <summary>窗口关闭时触发。</summary>
     public event Action? Closed;
     /// <summary>原生关闭请求。仅在宿主支持取消时触发。</summary>
@@ -428,8 +436,25 @@ public sealed class AppWindow : IRenderBackendApplication
     /// <summary>注入 DevTools 滚轮事件。</summary>
     public Task InjectWheelAsync(DevToolsWheelInput input) => RequireRuntime().InjectWheelAsync(input);
 
+    internal Task InjectPreviewPointerAsync(DevToolsPointerInput input, long owner, CancellationToken token) =>
+        RequireRuntime().InjectPreviewPointerAsync(input, owner, token);
+
+    internal void ReleasePreviewPointer(long owner) => _runtime?.ReleasePreviewPointer(owner);
+
+    internal Task<bool> InjectPreviewKeyAsync(DevToolsKeyInput input, bool repeat, CancellationToken token) =>
+        RequireRuntime().InjectPreviewKeyAsync(input, repeat, token);
+
     /// <summary>捕获当前渲染器位图。</summary>
     public Task<Bitmap> CaptureRendererBitmapAsync() => RequireRuntime().CaptureRendererBitmapAsync();
+
+    internal Task<PresentedFrame?> CapturePresentedFrameAsync(CancellationToken token, long? excludeOverlayOwner = null) =>
+        RequireRuntime().CapturePresentedFrameAsync(token, excludeOverlayOwner);
+
+    internal Task<int?> HitTestElementIdAsync(Point point, CancellationToken token) =>
+        RequireRuntime().HitTestElementIdAsync(point, token);
+
+    internal Task<ElementInspectionBoxModel?> InspectClientBoxAsync(int id, CancellationToken token) =>
+        RequireRuntime().InspectClientBoxAsync(id, token);
 
     /// <summary>捕获元素检查快照。</summary>
     public Task<ElementInspectionSnapshot> CaptureInspectionSnapshotAsync(

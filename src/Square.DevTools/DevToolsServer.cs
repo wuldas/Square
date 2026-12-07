@@ -47,6 +47,7 @@ public sealed class DevToolsServer : IAsyncDisposable, IDisposable
     public string BaseAddress => $"http://127.0.0.1:{Port}";
     internal string CdpWebSocketAddress => $"ws://127.0.0.1:{Port}/devtools/page/{TargetId}";
     internal bool AllowChromeStyleEditing => _snapshot.AllowChromeStyleEditing;
+    internal bool AllowChromeInput => _snapshot.AllowChromeInput;
     internal bool AllowChromeConsole => _snapshot.AllowChromeConsole;
     internal DevToolsLogCollector? LogCollector => _logCollector;
 
@@ -76,6 +77,8 @@ public sealed class DevToolsServer : IAsyncDisposable, IDisposable
         if (options.Port is < 0 or > 65535) throw new ArgumentOutOfRangeException(nameof(options.Port));
         if ((options.AllowChromeStyleEditing || options.AllowChromeConsole) && !options.AllowChromeInspect)
             throw new ArgumentException("Chrome editing and console forwarding require AllowChromeInspect.", nameof(options));
+        if (options.AllowChromeInput && !options.AllowChromeInspect)
+            throw new ArgumentException("Chrome input requires AllowChromeInspect.", nameof(options));
         if (window.IsClosed) throw new InvalidOperationException("The window is closed.");
 
         server = null;
@@ -88,6 +91,7 @@ public sealed class DevToolsServer : IAsyncDisposable, IDisposable
             options.AllowInspector,
             options.AllowMemoryDiagnostics,
             options.AllowChromeInspect,
+            options.AllowChromeInput,
             options.AllowChromeStyleEditing,
             options.AllowChromeConsole,
             options.IncludeSourcePaths,
@@ -243,7 +247,8 @@ public sealed class DevToolsServer : IAsyncDisposable, IDisposable
                 var json = $"{{\"status\":\"ok\",\"processId\":{Environment.ProcessId},\"port\":{Port}," +
                            $"\"baseAddress\":\"{BaseAddress}\",\"inputInjection\":{Bool(_snapshot.AllowInputInjection)}," +
                            $"\"memoryDiagnostics\":{Bool(_snapshot.AllowMemoryDiagnostics)}," +
-                           $"\"chromeInspect\":{Bool(_snapshot.AllowChromeInspect)}," +
+                            $"\"chromeInspect\":{Bool(_snapshot.AllowChromeInspect)}," +
+                            $"\"chromeInput\":{Bool(_snapshot.AllowChromeInput)}," +
                            $"\"chromeStyleEditing\":{Bool(_snapshot.AllowChromeStyleEditing)}," +
                            $"\"chromeConsole\":{Bool(_snapshot.AllowChromeConsole)}}}";
                 await WriteJsonAsync(context.Response, StatusCodes.Ok, json);
@@ -415,7 +420,9 @@ public sealed class DevToolsServer : IAsyncDisposable, IDisposable
                 return;
             }
 
-            var websocket = await context.AcceptWebSocketAsync(null);
+            // chrome://inspect's AndroidWebSocket bridge leaves an unsolicited Pong at
+            // the head of its receive buffer, hiding every subsequent CDP message.
+            var websocket = await context.AcceptWebSocketAsync(subProtocol: null, keepAliveInterval: TimeSpan.Zero);
             await CdpSession.RunAsync(websocket.WebSocket, _window, this, _shutdown.Token);
             return;
         }
@@ -506,6 +513,7 @@ public sealed class DevToolsServer : IAsyncDisposable, IDisposable
         bool AllowInspector,
         bool AllowMemoryDiagnostics,
         bool AllowChromeInspect,
+        bool AllowChromeInput,
         bool AllowChromeStyleEditing,
         bool AllowChromeConsole,
         bool IncludeSourcePaths,

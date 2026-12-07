@@ -14,6 +14,8 @@ public sealed class DevToolsOptions
     public bool AllowInspector { get; set; }
     public bool AllowMemoryDiagnostics { get; set; }
     public bool AllowChromeInspect { get; set; }
+    /// <summary>允许从 Chrome 预览控制应用。HTTP 输入权限由 AllowInputInjection 独立控制。</summary>
+    public bool AllowChromeInput { get; set; }
     public bool AllowChromeStyleEditing { get; set; }
     public bool AllowChromeConsole { get; set; }
     public bool IncludeSourcePaths { get; set; }

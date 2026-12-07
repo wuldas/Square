@@ -69,7 +69,10 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
     private Element? _tooltipTarget;
     private bool _renderRequested;
     private KeyModifiers? _devToolsModifiers;
+    private long? _pointerOwner;
+    private Point _gesturePoint;
     private long _inspectorOwner;
+    private long? _presentedOverlayOwner;
     private int? _inspectorHighlightDebugId;
     private bool _inspectorModeEnabled;
     private ElementInspectionHighlightOptions? _inspectorHighlightOptions;
@@ -82,6 +85,8 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
     private SolidColorBrush? _inspectorMarginBrush;
     private Pen? _inspectorBorderOutlinePen;
     private ElementInspectionStyleEditor? _inspectionStyleEditor;
+    private readonly Dictionary<int, Element> _inspectionElements = [];
+    private long _inspectionStructure = -1;
     private int _hotReloadPending;
     private IDisposable? _textLayoutScope;
     private bool _sessionPrepared;
@@ -745,15 +750,24 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
 
     private void ClearInputInteractionState()
     {
+        CancelPointerGesture();
         (_focusedElement as IFocusableElement)?.Unfocus();
         _focusedElement = null;
         _focusedEditor = null;
-        _isSelectingText = false;
-        _pendingTextSelectionPoint = null;
-        _pendingTextSelectionHit = null;
         _textSelectionOverlayDirtyBounds = Rect.Empty;
         ClearDocumentSelection();
+        ClearTouchPointerState();
+    }
 
+    private void CancelPointerGesture()
+    {
+        _pointerOwner = null;
+        if (_isSelectingText) _focusedEditor?.HandlePointerUp(MapPointerPoint(_focusedElement, _gesturePoint));
+        _isSelectingText = false;
+        if (_textSelection != null) _textSelection.IsSelecting = false;
+        _pendingTextSelectionPoint = null;
+        _pendingTextSelectionHit = null;
+        _document.ClearPointerCapture(0);
         _pointerDownTarget = null;
         if (_draggingScrollbar is { } activeDraggingScrollbar)
             EndScrollbarInteraction(activeDraggingScrollbar);
@@ -768,7 +782,6 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         _lastClickTarget = null;
         _lastClickSeconds = double.NegativeInfinity;
         ClearActivePath();
-        ClearTouchPointerState();
     }
 
     private void ClearHoverInteractionState()
@@ -805,6 +818,28 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
     {
         WithDevToolsModifiers(input.Modifiers, () => HandleKey(input.KeyCode, input.Action));
     });
+
+    Task IAppWindowRuntime.InjectPreviewPointerAsync(DevToolsPointerInput input, long owner, CancellationToken token) =>
+        InvokeOnDispatcherAsync(_ => WithDevToolsModifiers(input.Modifiers,
+            () => DispatchMouse(input.Position, input.Action, input.Button, owner)), token);
+
+    void IAppWindowRuntime.ReleasePreviewPointer(long owner)
+    {
+        if (!MainWindow.IsClosed) Dispatcher.Invoke(() =>
+        {
+            if (_pointerOwner != owner) return;
+            CancelPointerGesture();
+            RequestRender();
+        });
+    }
+
+    Task<bool> IAppWindowRuntime.InjectPreviewKeyAsync(DevToolsKeyInput key, bool repeat, CancellationToken token) =>
+        InvokeOnDispatcherAsync(_ =>
+        {
+            var accepted = false;
+            WithDevToolsModifiers(key.Modifiers, () => accepted = DispatchKey(key.KeyCode, key.Action, repeat));
+            return accepted;
+        }, token);
 
     /// <inheritdoc/>
     public Task InjectTextAsync(string text) => Dispatcher.InvokeAsync(() => HandleTextInput(text ?? ""));
@@ -861,25 +896,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
             if (completion.Task.IsCompleted) continue;
             try
             {
-                // Read the active backend's completed frame, including real GPU output.
-                if (_renderContext is IRenderBitmapSource { IsCaptureAvailable: true } liveSource)
-                {
-                    completion.SetResult(liveSource.CaptureBitmap());
-                    continue;
-                }
-
-                // Fallback: re-render the display tree into a software capture context.
-                using var textLayoutScope = TextLayoutProviderContext.Push(Square.Text.OpenTypeTextLayoutProvider.Shared);
-                using var captureContext = new RenderBackendFactory().CreateContext(new RenderContextCreateInfo
-                {
-                    CanvasSize = _host!.ClientSize,
-                    DpiScale = _host.DpiScale
-                });
-                captureContext.Clear(MainWindow.Background);
-                RenderDocument(captureContext);
-                RenderDiagnosticsOverlay(captureContext);
-                captureContext.Flush();
-                completion.SetResult(((IRenderBitmapSource)captureContext).CaptureBitmap());
+                completion.SetResult(ReadRendererBitmap());
             }
             catch (Exception exception)
             {
@@ -887,6 +904,40 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
             }
         }
     }
+
+    private Bitmap ReadRendererBitmap(bool captureClient = false, bool omitOverlay = false)
+    {
+        if (!omitOverlay)
+        {
+            if (_renderContext is IRenderBitmapSource { IsCaptureAvailable: true } liveSource)
+                return liveSource.CaptureBitmap();
+            if (captureClient && _renderContext is IPresentedFrameSource source && source.TryCapturePresentedFrame() is { } image)
+                return image;
+        }
+
+        using var textLayoutScope = TextLayoutProviderContext.Push(Square.Text.OpenTypeTextLayoutProvider.Shared);
+        using var capture = new RenderBackendFactory().CreateContext(new RenderContextCreateInfo
+        {
+            CanvasSize = _host!.ClientSize,
+            DpiScale = _host.DpiScale
+        });
+        capture.Clear(MainWindow.Background);
+        RenderDocument(capture);
+        if (captureClient && !omitOverlay) RenderInspectorOverlay(capture);
+        RenderDiagnosticsOverlay(capture);
+        capture.Flush();
+        return ((IRenderBitmapSource)capture).CaptureBitmap();
+    }
+
+    Task<PresentedFrame?> IAppWindowRuntime.CapturePresentedFrameAsync(CancellationToken token, long? excludeOverlayOwner) =>
+        InvokeOnDispatcherAsync<PresentedFrame?>(_ =>
+        {
+            if (_host == null || _renderContext == null || MainWindow.PresentedFrameNumber == 0 ||
+                _host.State == AppWindowState.Minimized) return null;
+            // The casting DevTools frontend composites its own box onto the image.
+            var omitOverlay = excludeOverlayOwner.HasValue && excludeOverlayOwner == _presentedOverlayOwner;
+            return new PresentedFrame(ReadRendererBitmap(captureClient: true, omitOverlay), _host.ClientSize, MainWindow.PresentedFrameNumber);
+        }, token);
 
     /// <inheritdoc/>
     public Task<ElementInspectionSnapshot> CaptureInspectionSnapshotAsync(bool includeSourcePaths = true,
@@ -1042,7 +1093,8 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         long ownerId = 0, CancellationToken cancellationToken = default) =>
         InvokeOnDispatcherAsync(_ =>
         {
-            if (FindElementByDebugId(_root, debugId) == null) return false;
+            if (InspectionElement(debugId) == null) return false;
+            if (_inspectorOwner == ownerId && _inspectorHighlightDebugId == debugId && _inspectorHighlightOptions == options) return true;
             AcquireInspectorOwnership(ownerId);
             _inspectorHighlightDebugId = debugId;
             _inspectorHighlightOptions = options;
@@ -1200,6 +1252,34 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
             ? CreateInspectionNode(element, includeSourcePaths, includeTextContent, includeChildren: false)
             : null);
 
+    Task<int?> IAppWindowRuntime.HitTestElementIdAsync(Point point, CancellationToken token) =>
+        InvokeOnDispatcherAsync(_ => HitTest(point)?.DebugId, token);
+
+    Task<ElementInspectionBoxModel?> IAppWindowRuntime.InspectClientBoxAsync(int id, CancellationToken token) =>
+        InvokeOnDispatcherAsync(_ =>
+        {
+            if (InspectionElement(id) is not { } element || _layout.GetInspectionBoxModel(element) is not { } box) return null;
+            var offset = MapPointerPoint(element, Point.Zero);
+            return new ElementInspectionBoxModel(ShiftToClientSpace(box.Content, offset), ShiftToClientSpace(box.Padding, offset),
+                ShiftToClientSpace(box.Border, offset), ShiftToClientSpace(box.Margin, offset));
+        }, token);
+
+    private Element? InspectionElement(int id)
+    {
+        if (_inspectionStructure != _root.StructureRevision)
+        {
+            _inspectionElements.Clear();
+            void Visit(Element element)
+            {
+                _inspectionElements[element.DebugId] = element;
+                foreach (var child in element.Children) Visit(child);
+            }
+            Visit(_root);
+            _inspectionStructure = _root.StructureRevision;
+        }
+        return _inspectionElements.GetValueOrDefault(id);
+    }
+
     private void RenderFrame()
     {
         if (_host?.State == AppWindowState.Minimized) return;
@@ -1337,10 +1417,12 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
             return;
         }
         _displayTree.CommitPresentedFrame();
+        _presentedOverlayOwner = _inspectorHighlightDebugId.HasValue ? _inspectorOwner : null;
 
         if (_focusedEditor != null)
             _host.SetTextInputRect(MapContentRectToScreen(_focusedElement, _focusedEditor.CaretRect));
         CompleteRendererCaptures();
+        MainWindow.NotifyFramePresented();
         FramePresented?.Invoke();
     }
 
@@ -1582,7 +1664,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
     private void RenderInspectorOverlay(IRenderContext context)
     {
         if (!_inspectorHighlightDebugId.HasValue) return;
-        var element = FindElementByDebugId(_root, _inspectorHighlightDebugId.Value);
+        var element = InspectionElement(_inspectorHighlightDebugId.Value);
         if (element == null)
         {
             _inspectorHighlightDebugId = null;
@@ -1705,7 +1787,10 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
     private void HandleMouseFromHost(Point point, MouseAction action, MouseButton button) =>
         HandleMouse(point, action, button);
 
-    private void HandleMouse(Point point, MouseAction action, MouseButton button = MouseButton.Left)
+    private void HandleMouse(Point point, MouseAction action, MouseButton button = MouseButton.Left) =>
+        DispatchMouse(point, action, button, 0);
+
+    private void DispatchMouse(Point point, MouseAction action, MouseButton button, long owner)
     {
         // Win32/macOS host mouse events and DevTools injection enter here instead of the
         // PointerEvent path. Synthesize the payload so pointerdown/move/up carry the real
@@ -1717,13 +1802,21 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
             _ => PointerAction.Move
         };
         HandleMouseWithPointer(point, action, button,
-            new PointerInput(point, pointerAction, 0, PointerDeviceKind.Mouse, button));
+            new PointerInput(point, pointerAction, 0, PointerDeviceKind.Mouse, button), owner);
     }
 
     private void HandleMouseWithPointer(Point point, MouseAction action, MouseButton button = MouseButton.Left,
-        PointerInput? pointerInput = null)
+        PointerInput? pointerInput = null, long owner = 0)
     {
         if (_sessionSuspended || _host == null) return;
+        if (action == MouseAction.Down && button == MouseButton.Left)
+        {
+            if (_pointerOwner.HasValue && _pointerOwner != owner) CancelPointerGesture();
+            _pointerOwner = owner;
+        }
+        else if (_pointerOwner.HasValue && _pointerOwner != owner) return;
+        if (_pointerOwner.HasValue) _gesturePoint = point;
+        if (action == MouseAction.Up && button == MouseButton.Left) _pointerOwner = null;
         // 点选模式独占指针流：先于应用 popup/drag/scrollbar/focus/click 的任何派发。
         if (HandleInspectorPointer(point, action)) return;
         if (action == MouseAction.Move || button == MouseButton.Left) UpdateScrollbarHover(point);
@@ -2351,16 +2444,18 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         return true;
     }
 
-    private void HandleKey(int keyCode, KeyAction action)
+    private void HandleKey(int keyCode, KeyAction action) => DispatchKey(keyCode, action, false);
+
+    private bool DispatchKey(int keyCode, KeyAction action, bool repeat)
     {
-        if (_sessionSuspended || _host == null) return;
+        if (_sessionSuspended || _host == null) return false;
 
         // Escape 先于全局快捷键、popup 与焦点编辑器取消点选。
         if (_inspectorModeEnabled && action == KeyAction.Down && keyCode == 27)
         {
             CancelInspectorMode();
             RenderFrame();
-            return;
+            return false;
         }
 
         MainWindow.RaiseGlobalKeyEvent(keyCode, action);
@@ -2372,23 +2467,27 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         if (action == KeyAction.Down && _displayTree.HandlePopupKey(keyCode, shift, control, alt))
         {
             RenderFrame();
-            return;
+            return false;
         }
 
         if (action == KeyAction.Down && keyCode == 27 && _displayTree.DismissTopmostPopupOnEscape())
         {
             SyncFocusedElementFromTree();
             RenderFrame();
-            return;
+            return false;
         }
 
         SyncFocusedElementFromTree();
 
-        _focusedElement?.DispatchTrusted(
-            action == KeyAction.Down
-                ? StandardEvents.CreateKeyDown(keyCode, shift, control, alt)
-                : StandardEvents.CreateKeyUp(keyCode, shift, control, alt));
-        if (action != KeyAction.Down) return;
+        var key = new KeyboardEvent(action == KeyAction.Down ? StandardEvents.KeyDown : StandardEvents.KeyUp,
+            keyCode, shift, control, alt) { Repeat = repeat };
+        if (_focusedElement?.DispatchTrusted(key) == false || action != KeyAction.Down) return false;
+        if (keyCode == 9 && !control && !alt && (_focusedEditor is null or TextEditorBase))
+        {
+            MoveTabFocus(shift);
+            RenderFrame();
+            return false;
+        }
 
         if (_focusedEditor == null)
         {
@@ -2399,7 +2498,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
             }
 
             RenderFrame();
-            return;
+            return false;
         }
 
         var clipboardShortcut = !_focusedEditor.ClipboardShortcutsRequireShift || shift;
@@ -2434,6 +2533,27 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         }
 
         RenderFrame();
+        return true;
+    }
+
+    private void MoveTabFocus(bool reverse)
+    {
+        var targets = new List<Element>();
+        void Collect(Element element)
+        {
+            if (!element.IsEffectivelyVisible || !element.IsCssDisplayed() || element.IsCssVisibilityHidden() ||
+                element is IPopupElement { IsPopupOpen: false }) return;
+            if (ReferenceEquals(FindFocusableAncestor(element), element)) targets.Add(element);
+            foreach (var child in element.Children) Collect(child);
+        }
+        Collect(_document.Body);
+        if (targets.Count == 0) return;
+        var index = _focusedElement == null ? -1 : targets.IndexOf(_focusedElement);
+        var next = reverse ? (index <= 0 ? targets.Count - 1 : index - 1) : (index + 1) % targets.Count;
+        (_focusedElement as IFocusableElement)?.Unfocus();
+        if (_focusedElement is not IFocusableElement { IsFocused: true })
+            ((IFocusableElement)targets[next]).Focus(focusVisible: true);
+        SyncFocusedElementFromTree();
     }
 
     private void SyncFocusedElementFromTree()

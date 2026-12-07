@@ -213,6 +213,8 @@ public sealed class KeyboardEvent : Event
 
     /// <summary>键码。</summary>
     public int KeyCode { get; }
+    /// <summary>是否为按键自动重复。</summary>
+    public bool Repeat { get; internal init; }
     /// <summary>是否按下 Shift 键。</summary>
     public bool ShiftKey { get; }
     /// <summary>是否按下 Control 键。</summary>

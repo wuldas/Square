@@ -1381,6 +1381,28 @@ public class SoftwareRendererTests
     }
 
     [Fact]
+    public void ArialCapitalDKeepsBothCurvesAtTheDefaultInputSize()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        var rasterizer = new SystemGlyphRasterizer();
+        var glyph = Assert.IsType<RasterizedGlyph>(rasterizer.Rasterize(new Font("Arial", 13.3333f), 'D'));
+
+        // At either shoulder the curved stroke must retain ink comparable to its vertical middle.
+        // Sum the right half of the row so that this is independent of the exact antialiasing pattern.
+        int RightHalfInk(int y)
+        {
+            var ink = 0;
+            for (var x = glyph.Width / 2; x < glyph.Width; x++) ink += glyph.Coverage[y * glyph.Stride + x];
+            return ink;
+        }
+
+        var middle = RightHalfInk(glyph.Height / 2);
+        Assert.True(middle > 0);
+        Assert.True(RightHalfInk(1) >= 0.75f * middle, "The upper curve of D lost coverage.");
+        Assert.True(RightHalfInk(glyph.Height - 2) >= 0.75f * middle, "The lower curve of D lost coverage.");
+    }
+
+    [Fact]
     public void Win32FontMetricsScaleWithFractionalCssSize()
     {
         if (!OperatingSystem.IsWindows()) return;

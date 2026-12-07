@@ -2,6 +2,8 @@ using Square.Graphics;
 
 namespace Square.Hosting;
 
+internal sealed record PresentedFrame(Bitmap Image, Size Viewport, long Number);
+
 internal interface IAppWindowRuntime
 {
     bool IsRunning { get; }
@@ -10,7 +12,19 @@ internal interface IAppWindowRuntime
     Task InjectKeyAsync(DevToolsKeyInput input);
     Task InjectTextAsync(string text);
     Task InjectWheelAsync(DevToolsWheelInput input);
+    Task InjectPreviewPointerAsync(DevToolsPointerInput input, long owner, CancellationToken token) => InjectPointerAsync(input);
+    void ReleasePreviewPointer(long owner) { }
+    async Task<bool> InjectPreviewKeyAsync(DevToolsKeyInput key, bool repeat, CancellationToken token)
+    {
+        await InjectKeyAsync(key);
+        return true;
+    }
     Task<Bitmap> CaptureRendererBitmapAsync();
+    Task<PresentedFrame?> CapturePresentedFrameAsync(CancellationToken token, long? excludeOverlayOwner = null) => Task.FromResult<PresentedFrame?>(null);
+    async Task<int?> HitTestElementIdAsync(Point point, CancellationToken token) =>
+        (await HitTestInspectionAsync(point, false, false).WaitAsync(token))?.Id;
+    async Task<ElementInspectionBoxModel?> InspectClientBoxAsync(int id, CancellationToken token) =>
+        (await InspectElementAsync(id, false, false).WaitAsync(token))?.BoxModel;
     Task<ElementInspectionSnapshot> CaptureInspectionSnapshotAsync(bool includeSourcePaths, bool includeTextContent);
     Task<ElementInspectionNode?> InspectElementAsync(int debugId, bool includeSourcePaths, bool includeTextContent);
     Task<ElementInspectionStyleSnapshot?> InspectElementStylesAsync(int debugId, bool includeStyleText = false,

@@ -43,6 +43,27 @@ public sealed class TrueTypeInstructionTests
     }
 
     [Theory]
+    [InlineData(0x30, 0x31)]
+    [InlineData(0x31, 0x30)]
+    public void LateAlignmentPreservesInterpolatedCurveHeights(byte firstAxis, byte secondAxis)
+    {
+        // Fit the baseline and interpolate the curve. A late monochrome ALIGNRP then
+        // tries to flatten it by pulling both control points to that same height.
+        var points = Fit([0.25f, 1.75f, 6.75f], [0x00, 0xb0, 0, 0x2f, firstAxis, secondAxis,
+            0xb2, 1, 2, 2, 0x17, 0x3c]); // SLOOP 2, ALIGNRP
+        Assert.Equal(0f, points[0].Point.Y);
+        Assert.Equal(1.5f, points[1].Point.Y);
+        Assert.Equal(6.5f, points[2].Point.Y);
+    }
+
+    [Fact]
+    public void AlignmentsStillRunBetweenTheTwoIupAxes()
+    {
+        var points = Fit([1, 5], [0x00, 0x31, 0xb0, 1, 0x3c, 0x30]);
+        Assert.Equal(1f, points[1].Point.Y);
+    }
+
+    [Theory]
     [InlineData(0x36)]
     [InlineData(0x37)]
     public void ShiftZoneConsumesItsOperand(byte shift)

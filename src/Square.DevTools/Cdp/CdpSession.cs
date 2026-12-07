@@ -97,6 +97,7 @@ internal sealed partial class CdpSession
             }
             session._stopping = true;
             session._sessionShutdown.Cancel();
+            await session.StopScreencastAsync();
             session._logEnabled = false;
             Interlocked.Exchange(ref session._logSubscription, null)?.Dispose();
             session._events.Writer.TryComplete();
@@ -108,6 +109,7 @@ internal sealed partial class CdpSession
             try
             {
                 window.ReleaseInspectorSession(session._ownerId);
+                window.ReleasePreviewPointer(session._ownerId);
             }
             finally
             {
@@ -393,7 +395,6 @@ internal sealed partial class CdpSession
             case "Runtime.releaseObjectGroup":
             case "Runtime.runIfWaitingForDebugger":
             case "Runtime.addBinding":
-            case "Page.disable":
             case "Target.setAutoAttach":
             case "Target.setDiscoverTargets":
             case "Inspector.enable":
@@ -420,6 +421,7 @@ internal sealed partial class CdpSession
                 return;
             }
             case "DOM.disable":
+                _screencast?.ResetHover();
                 _domEnabled = false;
                 ResetNodeMaps();
                 MaybeUnsubscribeInspection();
@@ -431,6 +433,7 @@ internal sealed partial class CdpSession
                 return;
             case "Overlay.disable":
                 // Hiding and disabling only affect this session's owner state.
+                _screencast?.ResetHover();
                 _overlayEnabled = false;
                 await _window.ClearInspectorHighlightAsync(_ownerId, cancellationToken).WaitAsync(cancellationToken);
                 await _window.SetInspectorModeAsync(false, options: null, _ownerId, cancellationToken).WaitAsync(cancellationToken);
@@ -440,6 +443,7 @@ internal sealed partial class CdpSession
                 await HighlightNodeAsync(id, parameters, cancellationToken);
                 return;
             case "Overlay.hideHighlight":
+                _screencast?.ResetHover();
                 await _window.ClearInspectorHighlightAsync(_ownerId, cancellationToken).WaitAsync(cancellationToken);
                 await SendEmptyResultAsync(id, cancellationToken);
                 return;
@@ -592,8 +596,25 @@ internal sealed partial class CdpSession
                 await SendScreenshotAsync(id, cancellationToken);
                 return;
             case "Page.startScreencast":
-            case "Page.stopScreencast":
+                await StartScreencastAsync(id, parameters, cancellationToken);
+                return;
+            case "Page.screencastFrameAck":
+                var ack = OptionalInt(parameters, "sessionId", 0, 1);
+                if (ack == 0) throw new CdpRequestException(-32602, "Expected sessionId.");
+                _screencast?.Ack(ack);
                 await SendEmptyResultAsync(id, cancellationToken);
+                return;
+            case "Page.disable":
+            case "Page.stopScreencast":
+                await StopScreencastAsync();
+                _window.ReleasePreviewPointer(_ownerId);
+                _suppressKeyChar = false;
+                await SendEmptyResultAsync(id, cancellationToken);
+                return;
+            case "Input.dispatchMouseEvent":
+            case "Input.dispatchKeyEvent":
+            case "Input.insertText":
+                await DispatchInputAsync(id, method, parameters, cancellationToken);
                 return;
             case "Page.addScriptToEvaluateOnNewDocument":
                 await SendResultAsync(id, static writer => writer.WriteString("identifier", "square-noop"), cancellationToken);
@@ -660,23 +681,29 @@ internal sealed partial class CdpSession
         var size = _window.ClientSize;
         await SendResultAsync(id, writer =>
         {
-            writer.WritePropertyName("layoutViewport");
-            WriteViewport(writer, size.Width, size.Height);
-            writer.WritePropertyName("visualViewport");
-            writer.WriteStartObject();
-            writer.WriteNumber("offsetX", 0);
-            writer.WriteNumber("offsetY", 0);
-            writer.WriteNumber("clientWidth", size.Width);
-            writer.WriteNumber("clientHeight", size.Height);
-            writer.WriteNumber("scale", 1);
-            writer.WriteEndObject();
-            writer.WritePropertyName("contentSize");
-            writer.WriteStartObject();
-            writer.WriteNumber("x", 0);
-            writer.WriteNumber("y", 0);
-            writer.WriteNumber("width", size.Width);
-            writer.WriteNumber("height", size.Height);
-            writer.WriteEndObject();
+            WriteMetrics("layoutViewport", "visualViewport", "contentSize");
+            WriteMetrics("cssLayoutViewport", "cssVisualViewport", "cssContentSize");
+
+            void WriteMetrics(string layout, string visual, string content)
+            {
+                writer.WritePropertyName(layout);
+                WriteViewport(writer, size.Width, size.Height);
+                writer.WriteStartObject(visual);
+                writer.WriteNumber("offsetX", 0);
+                writer.WriteNumber("offsetY", 0);
+                writer.WriteNumber("pageX", 0);
+                writer.WriteNumber("pageY", 0);
+                writer.WriteNumber("clientWidth", size.Width);
+                writer.WriteNumber("clientHeight", size.Height);
+                writer.WriteNumber("scale", 1);
+                writer.WriteEndObject();
+                writer.WriteStartObject(content);
+                writer.WriteNumber("x", 0);
+                writer.WriteNumber("y", 0);
+                writer.WriteNumber("width", size.Width);
+                writer.WriteNumber("height", size.Height);
+                writer.WriteEndObject();
+            }
         }, cancellationToken);
     }
 

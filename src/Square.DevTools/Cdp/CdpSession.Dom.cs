@@ -126,13 +126,32 @@ internal sealed partial class CdpSession
         if (depth != -1 && depth <= 0)
             throw new CdpRequestException(-32602, "Invalid depth.");
 
+        if (depth == 1 && _expandedParents.Contains(parentFrontendId))
+        {
+            await SendEmptyResultAsync(id, cancellationToken);
+            return;
+        }
         var snapshot = await _window.CaptureInspectionSnapshotAsync(includeSourcePaths: false, includeTextContent: true)
             .WaitAsync(cancellationToken);
         if (!TryFindNode(snapshot, key, out var node))
             throw new CdpRequestException(-32000, "Node not found.");
 
-        await SendSetChildNodesAsync(parentFrontendId, node, depth < 0 ? -1 : depth - 1, cancellationToken, key.Kind);
+        await ExpandAsync(parentFrontendId, node, key.Kind, depth);
         await SendEmptyResultAsync(id, cancellationToken);
+
+        async Task ExpandAsync(int parentId, ElementInspectionNode parent, CdpNodeKind kind, int remaining)
+        {
+            var below = remaining < 0 ? -1 : remaining - 1;
+            if (!_expandedParents.Contains(parentId))
+            {
+                await SendSetChildNodesAsync(parentId, parent, below, cancellationToken, kind);
+                return;
+            }
+            if (below == 0) return;
+            foreach (var child in BuildChildEntries(parent, kind))
+                if (child.Kind == CdpNodeKind.Element && _frontendIds.TryGetValue(child.Key, out var childId))
+                    await ExpandAsync(childId, child.Node, child.Kind, below);
+        }
     }
 
     private async Task DescribeNodeAsync(int id, JsonElement parameters, CancellationToken cancellationToken)
@@ -186,16 +205,21 @@ internal sealed partial class CdpSession
     {
         var x = ReadFloat(parameters, "x");
         var y = ReadFloat(parameters, "y");
-        var hit = await _window.HitTestInspectionAsync(new Point(x, y), false, true).WaitAsync(cancellationToken);
+        var hit = await _window.HitTestElementIdAsync(new Point(x, y), cancellationToken).WaitAsync(cancellationToken);
         if (hit == null)
         {
             await SendResultAsync(id, static writer => { }, cancellationToken);
             return;
         }
 
-        var key = new NodeKey(hit.Id, CdpNodeKind.Element);
+        var key = new NodeKey(hit.Value, CdpNodeKind.Element);
         var backendNodeId = GetOrCreateBackendId(key);
-        var nodeId = _frontendIds.TryGetValue(key, out var frontendId) ? frontendId : 0;
+        var nodeId = _frontendIds.TryGetValue(key, out var frontendId) && _publishedNodes.Contains(frontendId) ? frontendId : 0;
+        if (nodeId == 0 && _documentRequested)
+        {
+            var snapshot = await _window.CaptureInspectionSnapshotAsync(false, true).WaitAsync(cancellationToken);
+            if (TryFindNode(snapshot, key, out var node)) nodeId = await PublishNodePathAsync(key, node, snapshot, cancellationToken);
+        }
         await SendResultAsync(id, writer =>
         {
             writer.WriteNumber("backendNodeId", backendNodeId);
@@ -207,15 +231,11 @@ internal sealed partial class CdpSession
     private async Task SendBoxModelAsync(int id, JsonElement parameters, CancellationToken cancellationToken)
     {
         var key = ResolveNodeKey(parameters);
+        if (_overlayEnabled && _documentRequested && _screencast != null && parameters.TryGetProperty("nodeId", out _))
+            await _screencast.ObserveBoxAsync(key.DebugId, cancellationToken);
         if (key.Kind != CdpNodeKind.Element) throw new CdpRequestException(-32000, "Box Model is not available for this node.");
-        var node = await _window.InspectElementAsync(key.DebugId, false, true).WaitAsync(cancellationToken);
-        if (node == null)
-        {
-            await SendErrorAsync(id, -32000, "Node not found.", cancellationToken);
-            return;
-        }
-
-        if (node.BoxModel == null)
+        var boxModel = await _window.InspectClientBoxAsync(key.DebugId, cancellationToken).WaitAsync(cancellationToken);
+        if (boxModel == null)
         {
             await SendErrorAsync(id, -32000, "Box Model is not available for this node.", cancellationToken);
             return;
@@ -223,7 +243,6 @@ internal sealed partial class CdpSession
 
         await SendResultAsync(id, writer =>
         {
-            var boxModel = node.BoxModel;
             writer.WritePropertyName("model");
             writer.WriteStartObject();
             writer.WritePropertyName("content");
@@ -234,8 +253,8 @@ internal sealed partial class CdpSession
             WriteQuad(writer, boxModel.Border);
             writer.WritePropertyName("margin");
             WriteQuad(writer, boxModel.Margin);
-            writer.WriteNumber("width", node.Bounds.Width);
-            writer.WriteNumber("height", node.Bounds.Height);
+            writer.WriteNumber("width", boxModel.Border.Width);
+            writer.WriteNumber("height", boxModel.Border.Height);
             writer.WriteEndObject();
         }, cancellationToken);
     }
@@ -273,16 +292,22 @@ internal sealed partial class CdpSession
         if (!_documentRequested)
             throw new CdpRequestException(-32000, "Document has not been requested.");
 
-        var snapshot = await _window.CaptureInspectionSnapshotAsync(includeSourcePaths: false, includeTextContent: true)
-            .WaitAsync(cancellationToken);
-        var lookup = CollectLookup(snapshot);
+        ElementInspectionSnapshot? snapshot = null;
+        Dictionary<NodeKey, ElementInspectionNode>? lookup = null;
         var nodeIds = new int[backendNodeIds.Length];
         for (var index = 0; index < backendNodeIds.Length; index++)
         {
-            if (!_backendKeys.TryGetValue(backendNodeIds[index], out var key) ||
-                !lookup.TryGetValue(key, out var node))
+            if (!_backendKeys.TryGetValue(backendNodeIds[index], out var key)) continue;
+            var pending = (ElementInspectionChangeKind)Volatile.Read(ref _pendingInspectionKinds);
+            if ((pending & (ElementInspectionChangeKind.Structure | ElementInspectionChangeKind.Text)) == 0 &&
+                _frontendIds.TryGetValue(key, out var known) && _publishedNodes.Contains(known))
+            {
+                nodeIds[index] = known;
                 continue;
-            nodeIds[index] = await PublishNodePathAsync(key, node, snapshot, cancellationToken);
+            }
+            snapshot ??= await _window.CaptureInspectionSnapshotAsync(false, true).WaitAsync(cancellationToken);
+            lookup ??= CollectLookup(snapshot);
+            if (lookup.TryGetValue(key, out var node)) nodeIds[index] = await PublishNodePathAsync(key, node, snapshot, cancellationToken);
         }
 
         await SendResultAsync(id, writer =>

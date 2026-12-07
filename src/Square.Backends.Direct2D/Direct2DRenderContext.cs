@@ -19,7 +19,8 @@ namespace Square.Backends.Direct2D;
 internal sealed unsafe class Direct2DRenderContext :
     IRenderContext,
     IDpiResizableRenderContext,
-    ISolidLeafOpacityRenderer
+    ISolidLeafOpacityRenderer,
+    IPresentedFrameSource
 {
     internal const long MaxGlyphCacheBytes = 8 * 1024 * 1024;
     internal const int MaxGlyphCacheEntries = 4096;
@@ -490,6 +491,34 @@ internal sealed unsafe class Direct2DRenderContext :
     }
 
     public void Present() => Present(null);
+
+    Bitmap? IPresentedFrameSource.TryCapturePresentedFrame()
+    {
+        if (!OperatingSystem.IsWindowsVersionAtLeast(8) || _drawing || _needsFullRedraw ||
+            _targetNative is not ID2D1DeviceContext device) return null;
+        var size = _targetNative.GetPixelSize();
+        var properties = new D2D1_BITMAP_PROPERTIES1
+        {
+            pixelFormat = _targetNative.GetPixelFormat(), dpiX = 96, dpiY = 96,
+            bitmapOptions = D2D1_BITMAP_OPTIONS.D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS.D2D1_BITMAP_OPTIONS_CANNOT_DRAW
+        };
+        if (device.CreateBitmap(size, IntPtr.Zero, 0, properties, out var staging).IsError) return null;
+        using var stagingOwner = new ComObject<ID2D1Bitmap1>(staging);
+        if (staging.CopyFromRenderTarget(IntPtr.Zero, _targetNative, IntPtr.Zero).IsError ||
+            staging.Map(D2D1_MAP_OPTIONS.D2D1_MAP_OPTIONS_READ, out var mapped).IsError) return null;
+        try
+        {
+            var image = new Bitmap(checked((int)size.width), checked((int)size.height));
+            for (var y = 0; y < image.Height; y++)
+            {
+                var row = image.GetRow(y);
+                new ReadOnlySpan<byte>((byte*)mapped.bits + y * mapped.pitch, row.Length).CopyTo(row);
+                for (var i = 3; i < row.Length; i += 4) row[i] = 255; // HWND render target ignores alpha.
+            }
+            return image;
+        }
+        finally { staging.Unmap(); }
+    }
 
     public void Present(IReadOnlyList<Rect>? dirtyRects)
     {
