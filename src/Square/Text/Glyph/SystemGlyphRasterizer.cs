@@ -154,7 +154,10 @@ public sealed partial class SystemGlyphRasterizer
         return glyph;
     }
 
-    private static RasterizedGlyph? RasterizeWin32(Font font, Rune rune)
+    internal static RasterizedGlyph? RasterizeWin32Monochrome(FontEntry entry, ushort glyph, int ppem) =>
+        RasterizeWin32(new Font(entry.Family, ppem, entry.Weight, entry.Style), default, glyph);
+
+    private static RasterizedGlyph? RasterizeWin32(Font font, Rune rune, ushort? shapedGlyph = null)
     {
         var dc = NativeMethods.CreateCompatibleDC(IntPtr.Zero);
         if (dc == IntPtr.Zero) return null;
@@ -163,7 +166,7 @@ public sealed partial class SystemGlyphRasterizer
             -(int)MathF.Round(font.Size), 0, 0, 0, (int)font.Weight,
             font.Style == FontStyle.Italic ? 1u : 0u,
             0, 0, NativeMethods.DefaultCharset, 0, 0,
-            NativeMethods.AntialiasedQuality, 0, font.Family);
+            shapedGlyph.HasValue ? NativeMethods.NonAntialiasedQuality : NativeMethods.AntialiasedQuality, 0, font.Family);
         if (fontHandle == IntPtr.Zero)
         {
             NativeMethods.DeleteDC(dc);
@@ -173,16 +176,23 @@ public sealed partial class SystemGlyphRasterizer
         var oldFont = NativeMethods.SelectObject(dc, fontHandle);
         try
         {
-            var glyphIndex = GetWin32GlyphIndex(dc, font.Family, rune);
-            if (glyphIndex == 0) return null;
+            if (shapedGlyph.HasValue && !Win32FaceMatches(dc, font.Family)) return null;
+            var glyphIndex = shapedGlyph ?? GetWin32GlyphIndex(dc, font.Family, rune);
+            if (glyphIndex == 0 && !shapedGlyph.HasValue) return null;
 
             var transform = NativeMethods.Mat2.Identity;
-            const uint format = NativeMethods.Gray8Bitmap | NativeMethods.GlyphIndex;
+            var format = (shapedGlyph.HasValue ? NativeMethods.MonoBitmap : NativeMethods.Gray8Bitmap) | NativeMethods.GlyphIndex;
             var size = NativeMethods.GetGlyphOutline(
                 dc, glyphIndex, format,
                 out var metrics, 0, IntPtr.Zero, ref transform);
             if (size == NativeMethods.GdiError) return null;
 
+            if (metrics.BlackBoxX > GlyphScanConverter.MaxDimension || metrics.BlackBoxY > GlyphScanConverter.MaxDimension) return null;
+            var width = (int)metrics.BlackBoxX;
+            var height = (int)metrics.BlackBoxY;
+            var stride = (width + 3) & ~3;
+            var packedStride = ((width + 31) / 32) * 4;
+            if (shapedGlyph.HasValue && size < packedStride * height) return null;
             var coverage = size == 0 ? [] : new byte[size];
             if (size > 0)
             {
@@ -199,17 +209,28 @@ public sealed partial class SystemGlyphRasterizer
                     handle.Free();
                 }
 
-                // GDI GGO_GRAY8_BITMAP coverage is 0..64; normalize to 0..255.
-                for (var i = 0; i < coverage.Length; i++)
-                    coverage[i] = (byte)Math.Min(255, coverage[i] * 255 / 64);
+                if (shapedGlyph.HasValue)
+                {
+                    var unpacked = new byte[stride * height];
+                    for (var y = 0; y < height; y++)
+                    for (var x = 0; x < width; x++)
+                        if ((coverage[y * packedStride + (x >> 3)] & (0x80 >> (x & 7))) != 0)
+                            unpacked[y * stride + x] = 255;
+                    coverage = unpacked;
+                }
+                else
+                {
+                    // GGO_GRAY8_BITMAP coverage is 0..64.
+                    for (var i = 0; i < coverage.Length; i++)
+                        coverage[i] = (byte)Math.Min(255, coverage[i] * 255 / 64);
+                }
             }
 
-            var width = (int)metrics.BlackBoxX;
             return new RasterizedGlyph
             {
                 Width = width,
-                Height = (int)metrics.BlackBoxY,
-                Stride = (width + 3) & ~3,
+                Height = height,
+                Stride = stride,
                 OffsetX = metrics.GlyphOrigin.X,
                 OffsetY = -metrics.GlyphOrigin.Y,
                 AdvanceX = GetWin32Advance(dc, glyphIndex, font.Size, metrics.CellIncrementX),
@@ -471,6 +492,8 @@ public sealed partial class SystemGlyphRasterizer
     {
         internal const uint DefaultCharset = 1;
         internal const uint AntialiasedQuality = 4;
+        internal const uint NonAntialiasedQuality = 3;
+        internal const uint MonoBitmap = 1;
         internal const uint Gray8Bitmap = 6;
         internal const uint GlyphIndex = 0x80;
         internal const uint MarkMissingGlyphs = 1;

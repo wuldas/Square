@@ -2,22 +2,41 @@ using System.Numerics;
 
 namespace Square.Text.Glyph;
 
-internal sealed class GlyphOutline(float scale, float subpixelX, List<GlyphOutline.Edge>? edges = null)
+internal abstract class GlyphOutlineSink
+{
+    internal abstract void MoveTo(float x, float y);
+    internal abstract void LineTo(float x, float y);
+    internal abstract void Close();
+    internal abstract void QuadraticTo(float x, float y, float endX, float endY);
+    internal abstract void CubicTo(float ax, float ay, float bx, float by, float endX, float endY);
+}
+
+internal sealed class GlyphOutline(float scale, float subpixelX, List<GlyphOutline.Edge>? edges = null,
+    List<GlyphOutline.Edge>? verticalEdges = null) : GlyphOutlineSink
 {
     private const float CurveTolerance = 1f / 32;
     private Vector2 _first;
     private Vector2 _current;
     internal List<Edge> Edges { get; } = edges ?? [];
-    internal bool SymmetricSmoothing { get; set; } = true;
+    internal List<Edge>? VerticalEdges { get; private set; } = verticalEdges;
+    internal bool SymmetricSmoothing
+    {
+        get;
+        set
+        {
+            field = value;
+            if (!value) VerticalEdges ??= [];
+        }
+    } = true;
 
-    internal void MoveTo(float x, float y) => _first = _current = Map(x, y);
-    internal void LineTo(float x, float y) => Append(Map(x, y));
-    internal void Close() => Append(_first);
+    internal override void MoveTo(float x, float y) => _first = _current = Map(x, y);
+    internal override void LineTo(float x, float y) => Append(Map(x, y));
+    internal override void Close() => Append(_first);
 
-    internal void QuadraticTo(float x, float y, float endX, float endY) =>
+    internal override void QuadraticTo(float x, float y, float endX, float endY) =>
         FlattenQuadratic(_current, Map(x, y), Map(endX, endY), 0);
 
-    internal void CubicTo(float ax, float ay, float bx, float by, float endX, float endY) =>
+    internal override void CubicTo(float ax, float ay, float bx, float by, float endX, float endY) =>
         FlattenCubic(_current, Map(ax, ay), Map(bx, by), Map(endX, endY), 0);
 
     private Vector2 Map(float x, float y) => new(x * scale + subpixelX, -y * scale);
@@ -58,9 +77,15 @@ internal sealed class GlyphOutline(float scale, float subpixelX, List<GlyphOutli
 
     private void Append(Vector2 end)
     {
-        if (_current.Y < end.Y) Edges.Add(new Edge(_current, end, 1));
-        else if (_current.Y > end.Y) Edges.Add(new Edge(end, _current, -1));
+        AddEdge(Edges, _current, end);
+        if (VerticalEdges != null) AddEdge(VerticalEdges, new(_current.Y, _current.X), new(end.Y, end.X));
         _current = end;
+    }
+
+    private static void AddEdge(List<Edge> edges, Vector2 a, Vector2 b)
+    {
+        if (a.Y < b.Y) edges.Add(new Edge(a, b, 1));
+        else if (a.Y > b.Y) edges.Add(new Edge(b, a, -1));
     }
 
     internal readonly record struct Edge(Vector2 Top, Vector2 Bottom, int Winding)

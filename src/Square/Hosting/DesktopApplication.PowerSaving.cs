@@ -26,7 +26,7 @@ public sealed partial class DesktopApplication
             if (!MainWindow.PowerSavingEnabled) return TimeSpan.Zero;
             if (Volatile.Read(ref _renderRequested) || Dispatcher.HasWork || _pendingRendererCaptures.Count > 0 ||
                 _document.Context.Reconciler.HasWork || CssStyleReconciler.HasWorkForTree(_root) ||
-                HasVisualInvalidation(_root) || CssStyleReconciler.HasRunningAnimationsForTree(_root))
+                _root.HasVisualInvalidation() || CssStyleReconciler.HasRunningAnimationsForTree(_root))
                 return TimeSpan.Zero;
 
             var now = _clock.Elapsed.TotalSeconds;

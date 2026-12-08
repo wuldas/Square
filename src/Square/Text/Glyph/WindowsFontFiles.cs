@@ -82,7 +82,7 @@ internal static class WindowsFontFiles
                     entry.Weight == weight && entry.Style == style &&
                     entry.Family.Equals(family, StringComparison.OrdinalIgnoreCase))
                     return entry;
-                entry = new FontEntry(family, path, weight: weight, style: style, collectionIndex: index);
+                entry = new FontEntry(family, path, weight: weight, style: style, collectionIndex: index) { IsWindowsInstalled = true };
                 _entry = new WeakReference<FontEntry>(entry);
                 return entry;
             }

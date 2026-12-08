@@ -789,6 +789,64 @@ public class DirtyPartialPresentTests
         AssertFrameMatchesReference(tree, bitmap, 100, 60, Color.White);
     }
 
+    [Fact]
+    public void ScrollOnlyFramesRetainNestedRowsAndRefreshOffscreenChangesAndFixedLayers()
+    {
+        var root = CreateScrolledPixelTree();
+        var row = new View { Geometry = new Rect(0, 105, 80, 32) };
+        var label = new View { Geometry = new Rect(3, 110, 30, 10) };
+        label.Style.Set("background", "#00ff00");
+        row.Children.Add(label);
+        root.Children.Add(row);
+        var fixedBadge = new ColorPaintElement(Color.Black) { Geometry = new Rect(74, 4, 8, 8) };
+        fixedBadge.Style.Set("position", "fixed");
+        var offscreenGroup = new View { Geometry = new Rect(0, 150, 80, 10) };
+        offscreenGroup.Children.Add(fixedBadge);
+        root.Children.Add(offscreenGroup);
+        var tree = new DisplayTree();
+        tree.BuildFrom(root);
+        using var bitmap = new Bitmap(100, 60);
+        using var context = new RenderContext(bitmap, 1f);
+        PresentFrame(tree, context, root, Color.White, expectFullFrame: true);
+        foreach (var offset in new[] { 10f, 81.25f, 0f, 1f, 90f, 0f })
+        {
+            if (offset == 1) label.Style.Set("background", "#ff00ff");
+            root.ScrollTop = offset;
+            tree.UpdateDirty(layoutUnchanged: true);
+            var dirty = tree.CollectDirtyRects(context.CanvasSize);
+            foreach (var rect in dirty) context.Clear(Color.White, rect);
+            tree.Render(context, dirty);
+            tree.CommitPresentedFrame();
+            AssertPixel(bitmap, 76, 7, Color.Black);
+            if (offset == 81.25f) AssertPixel(bitmap, 8, 32, Color.FromRgb(0, 255, 0));
+            if (offset == 90) AssertPixel(bitmap, 8, 23, Color.FromRgb(255, 0, 255));
+            Assert.Same(fixedBadge, tree.HitTestFixed(new Point(76, 7)));
+        }
+    }
+
+    [Fact]
+    public void AVisuallyCleanBranchWakesForPartialPaintAndCompositeChanges()
+    {
+        var root = new View();
+        var group = new View();
+        var label = new View();
+        group.Children.Add(label);
+        root.Children.Add(group);
+        foreach (var element in new[] { root, group, label })
+        {
+            element.ClearLayoutDirty();
+            element.ClearPaintDirty();
+            element.ClearCompositeDirty();
+        }
+        Assert.False(root.HasVisualInvalidation());
+        label.InvalidatePaint(new Rect(2, 3, 4, 5));
+        Assert.True(root.HasVisualInvalidation());
+        label.ClearPaintDirty();
+        Assert.False(root.HasVisualInvalidation());
+        label.Style.Set("opacity", "0.5");
+        Assert.True(root.HasVisualInvalidation());
+    }
+
     // ---------------------------------------------------------------------------
     // Retained behavior that stays: command-collection invalidation, present
     // delegate contract, culling, synchronization, hit testing.
@@ -1011,6 +1069,102 @@ public class DirtyPartialPresentTests
         tree.Render(context, partial ? new Rect(0, 80, 100, 100) : (Rect?)null);
         Assert.Equal(partial ? 1 : 2, context.FillCount);
         if (partial) Assert.Equal(new Rect(0, 1020, 100, 20), context.LastFill);
+    }
+
+    [Fact]
+    public void RetainedPopupScrollReplaysVisibleRowsAndDamagesOnlyTheViewport()
+    {
+        var root = new View { Geometry = new Rect(0, 0, 420, 320) };
+        var anchor = new View { Geometry = new Rect(140, 46, 12, 18) };
+        var popup = new Popup { Anchor = anchor, Geometry = new Rect(10, 20, 180, 160) };
+        popup.Style.Set("border-radius", "12px");
+        popup.Style.Set("box-shadow", "0 4px 12px #22334466");
+        var viewport = new View { Geometry = new Rect(18, 68, 164, 96) };
+        viewport.Style.Set("overflow-y", "auto");
+        viewport.Style.Set("scrollbar-width", "thin");
+        viewport.SetScrollContentSize(new Size(140, 2400));
+        root.Children.Add(anchor);
+        root.Children.Add(popup);
+        popup.Children.Add(viewport);
+        var rows = Enumerable.Range(0, 100).Select(i => new CountingPaintElement
+        {
+            Geometry = new Rect(18, 68 + 24 * i, 140, 23)
+        }).ToArray();
+        foreach (var row in rows) viewport.Children.Add(row);
+        popup.Open();
+        var tree = new DisplayTree();
+        tree.BuildFrom(root);
+        using var bitmap = new Bitmap(420, 320);
+        using var context = new RenderContext(bitmap, 1f);
+        PresentFrame(tree, context, root, Color.White, expectFullFrame: true);
+
+        var originalPaints = rows.Sum(row => row.PaintCount);
+        viewport.ScrollTop = 1212.25f;
+        tree.UpdateDirty(layoutUnchanged: true);
+        var dirty = tree.CollectDirtyRects(context.CanvasSize);
+        Assert.NotEmpty(dirty);
+        Assert.DoesNotContain(dirty, rect => rect.Contains(new Point(popup.PopupBounds.X + 2, popup.PopupBounds.Y + 2)));
+        foreach (var rect in dirty) context.Clear(Color.White, rect);
+        tree.Render(context, dirty);
+        tree.CommitPresentedFrame();
+        Assert.Equal(originalPaints, rows.Sum(row => row.PaintCount));
+        var hit = tree.HitTestPopups(new Point(popup.PopupBounds.X + 20, popup.PopupBounds.Y + 50));
+        Assert.Same(rows[50], hit);
+        using var reference = new Bitmap(bitmap.Width, bitmap.Height);
+        using var direct = new RenderContext(reference, 1f);
+        direct.Clear(Color.White);
+        popup.PaintPopup(direct);
+        AssertBitmapEqual(reference, bitmap);
+
+        // A row can change while offscreen and must use its new paint once scrolled into view.
+        rows[2].Geometry = rows[2].Geometry.Offset(10, 0);
+        viewport.ScrollTop = 48;
+        tree.UpdateDirty(layoutUnchanged: true);
+        context.Clear(Color.White);
+        tree.Render(context);
+        direct.Clear(Color.White);
+        popup.PaintPopup(direct);
+        AssertBitmapEqual(reference, bitmap);
+    }
+
+    [Fact]
+    public void NestedPopupFollowsScrolledAnchorOutsideItsParentClip()
+    {
+        var root = new View { Geometry = new Rect(0, 0, 240, 180) };
+        var popup = new Popup { Geometry = new Rect(20, 0, 100, 70) };
+        var scroll = new View { Geometry = popup.Geometry };
+        scroll.Style.Set("overflow-y", "auto");
+        scroll.SetScrollContentSize(new Size(80, 200));
+        var anchor = new View { Geometry = new Rect(80, 36, 30, 18) };
+        var nested = new Popup { Anchor = anchor, Placement = PopupPlacement.Right, Geometry = new Rect(0, 0, 48, 24) };
+        var action = new ColorPaintElement(Color.Blue) { Geometry = nested.Geometry };
+        root.Children.Add(popup);
+        popup.Children.Add(scroll);
+        scroll.Children.Add(anchor);
+        popup.Children.Add(nested);
+        nested.Children.Add(action);
+        popup.Open();
+        nested.Open();
+        var tree = new DisplayTree();
+        tree.BuildFrom(root);
+        using var bitmap = new Bitmap(240, 180);
+        using var context = new RenderContext(bitmap, 1f);
+        PresentFrame(tree, context, root, Color.White, expectFullFrame: true);
+
+        var old = nested.PopupBounds;
+        scroll.ScrollTop = 30;
+        tree.UpdateDirty(layoutUnchanged: true);
+        var dirty = tree.CollectDirtyRects(context.CanvasSize);
+        foreach (var rect in dirty) context.Clear(Color.White, rect);
+        tree.Render(context, dirty);
+        var current = nested.PopupBounds;
+        Assert.Equal(old.Y - 30, current.Y);
+        var x = (int)current.Right - 5;
+        Assert.True(x > popup.PopupBounds.Right);
+        AssertPixel(bitmap, x, (int)old.Bottom - 2, Color.White);
+        AssertPixel(bitmap, x, (int)current.Y + 4, Color.Blue);
+        AssertFrameMatchesReference(tree, bitmap, 240, 180, Color.White);
+        Assert.Same(action, tree.HitTestPopups(new Point(x, current.Y + 4)));
     }
 
     [Fact]

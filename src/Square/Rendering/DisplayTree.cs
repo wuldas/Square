@@ -19,7 +19,7 @@ public sealed class DisplayTree
     private readonly List<Rect> _pendingDamage = [];
     private readonly List<DisplayNode> _fixedRoots = [];
     private readonly HashSet<DisplayNode> _fixedRootSet = [];
-    private readonly List<IPopupElement> _popups = [];
+    private readonly List<(IPopupElement Popup, DisplayNode Node)> _popups = [];
     private readonly List<(int Start, int End, bool Continued)> _rowRuns = [];
     private readonly List<(int Start, int End, int Row, int Rows)> _activeRuns = [];
     private bool[] _tileMarks = [];
@@ -188,7 +188,9 @@ public sealed class DisplayTree
     /// 遍历显示树：重建真实 Paint 变化节点的命令、消费复合视觉变化（每帧解析一次 transform/opacity）、
     /// 以与渲染一致的累计矩阵计算每节点屏幕空间包围盒，并累积 old∪new damage。
     /// </summary>
-    public void UpdateDirty()
+    public void UpdateDirty() => UpdateDirty(layoutUnchanged: false);
+
+    internal void UpdateDirty(bool layoutUnchanged)
     {
         _frameStamp++;
         _fixedRoots.Clear();
@@ -207,21 +209,37 @@ public sealed class DisplayTree
             }
         }
 
-        UpdateWalk(_root, Matrix3x2.Identity, ancestorEmitted: false, insidePopupSubtree: false);
+        UpdateWalk(_root, Matrix3x2.Identity, ancestorEmitted: false, insidePopupSubtree: false,
+            layoutUnchanged && !RequiresFullFrame, scrollClip: null);
     }
 
     /// <returns>本节点子树是否发出了 damage。</returns>
-    private bool UpdateWalk(DisplayNode node, Matrix3x2 parentMatrix, bool ancestorEmitted, bool insidePopupSubtree)
+    private bool UpdateWalk(DisplayNode node, Matrix3x2 parentMatrix, bool ancestorEmitted, bool insidePopupSubtree,
+        bool layoutUnchanged, Rect? scrollClip)
     {
         var element = node.Element;
         if (element == null)
         {
             foreach (var child in node.Children)
-                UpdateWalk(child, parentMatrix, ancestorEmitted, insidePopupSubtree);
+                UpdateWalk(child, parentMatrix, ancestorEmitted, insidePopupSubtree, layoutUnchanged, scrollClip);
+            return false;
+        }
+
+        var paintRevision = element.SubtreePaintRevision;
+        // Popup children replay in layout coordinates. A clean branch has no screen-space
+        // state to refresh unless it contains another independently positioned layer.
+        if (insidePopupSubtree && layoutUnchanged && !node.ContainsIndependentLayer &&
+            node.PreparedPaintRevision == paintRevision && !node.IsDirty && !element.NeedsPaint) return false;
+        if (scrollClip is { } viewport && ancestorEmitted && !node.ContainsIndependentLayer &&
+            node.PreparedPaintRevision == paintRevision && !node.IsDirty && !element.NeedsPaint)
+        {
+            node.PrepareScrolledSubtree(parentMatrix, viewport, _frameStamp);
             return false;
         }
 
         var isFixedRoot = IsFixedRoot(node);
+        node.ContainsIndependentLayer = isFixedRoot || element is IPopupElement;
+        if (node.ContainsIndependentLayer) scrollClip = null;
         if (isFixedRoot)
         {
             // 固定层与弹出层一样是独立变换上下文，累计矩阵在此重置。
@@ -233,7 +251,7 @@ public sealed class DisplayTree
         }
         if (element is IPopupElement popup)
         {
-            _popups.Add(popup);
+            _popups.Add((popup, node));
             ancestorEmitted = false;
             insidePopupSubtree = false;
         }
@@ -247,6 +265,7 @@ public sealed class DisplayTree
 
         // ---- 捕获上一帧状态 ----
         var oldBounds = node.Bounds;
+        var oldVisualBounds = node.VisualBounds;
         var oldMapsScroll = node.MapsChildScrollOffset;
         var oldScrollOffset = node.ChildScrollOffset;
         var oldPopupBounds = node.PopupBounds;
@@ -277,11 +296,21 @@ public sealed class DisplayTree
         var childAncestorEmitted = ancestorEmitted || emitSubtree;
         var childInsidePopup = insidePopupSubtree || element is IPopupElement;
         var subtreeEmitted = emitSubtree;
+        if (layoutUnchanged && scrollChanged && !childInsidePopup && element.ClipsOverflow())
+        {
+            var ownMatrix = node.HasCompositeTransform ? node.CompositeTransform * parentMatrix : parentMatrix;
+            var clip = DrawCommandBounds.TransformBounds(element.GetOverflowClipRect(), ownMatrix);
+            scrollClip = scrollClip is { } outer ? Rect.Intersect(outer, clip) : clip;
+        }
         foreach (var child in node.Children)
-            subtreeEmitted |= UpdateWalk(child, childMatrix, childAncestorEmitted, childInsidePopup);
+        {
+            subtreeEmitted |= UpdateWalk(child, childMatrix, childAncestorEmitted, childInsidePopup, layoutUnchanged, scrollClip);
+            node.ContainsIndependentLayer |= child.ContainsIndependentLayer;
+        }
 
         node.FinishPrepare(parentMatrix, _fixedRootSet);
         node.MarkPrepared(_frameStamp, parentMatrix);
+        node.PreparedPaintRevision = paintRevision;
 
         // ---- damage 累积（client 屏幕空间；旧值 = 上次成功 Present 提交的包围盒） ----
         var isOpenPopup = element is IPopupElement { IsPopupOpen: true };
@@ -330,12 +359,35 @@ public sealed class DisplayTree
         }
         else
         {
-            // 弹出层子树：节点级 damage 由弹出层 bounds 覆盖，仅维护缓存。
             node.PopupBounds = DisplayNode.GetPopupVisualBounds(element);
+            // Scrolling a clipped viewport only changes its own paint (including its scrollbar)
+            // and the visible part of its children. The popup shadow and header stay in place.
+            if (scrollChanged && layoutUnchanged && !geometryChanged && element.ClipsOverflow() &&
+                TryGetPopupScrollDamage(element, Union(Union(oldVisualBounds, node.VisualBounds), element.GetOverflowClipRect()), out var damage))
+            {
+                if (!damage.IsEmpty) Emit(PadAndSnap(damage));
+                return false;
+            }
             subtreeEmitted |= paintWasDirty || compositeChanged || geometryChanged || scrollChanged;
         }
 
         return subtreeEmitted;
+    }
+
+    private static bool TryGetPopupScrollDamage(Element element, Rect bounds, out Rect damage)
+    {
+        damage = Rect.Empty;
+        for (var parent = element.Parent; parent != null; parent = parent.Parent)
+        {
+            if (parent.MapsScrollOffsetForChildren()) bounds = bounds.Offset(-parent.ScrollLeft, -parent.ScrollTop);
+            if (parent is not IPopupElement popup) continue;
+            // An override of PaintPopup can draw from descendant state anywhere in its surface.
+            if (parent.GetType() != typeof(Popup) || !popup.IsPopupOpen) return false;
+            var screen = popup.PopupBounds;
+            damage = Rect.Intersect(bounds, parent.Geometry).Offset(screen.X - parent.Geometry.X, screen.Y - parent.Geometry.Y);
+            return true;
+        }
+        return false;
     }
 
     /// <summary>成功 Present 后由宿主调用：推进已提交的屏幕空间包围盒、清空累积 damage 并解除全帧要求。</summary>
@@ -347,8 +399,9 @@ public sealed class DisplayTree
         RequiresFullFrame = false;
     }
 
-    private static void CommitPresentedBounds(DisplayNode node)
+    private void CommitPresentedBounds(DisplayNode node)
     {
+        if (node.PreparedStamp != _frameStamp) return;
         node.PresentedScreenSubtreeBounds = node.ScreenSubtreeBounds;
         node.PresentedScreenOwnBounds = node.ScreenOwnBounds;
         foreach (var child in node.Children)
@@ -507,7 +560,7 @@ public sealed class DisplayTree
             _fixedRootSet.Add(node);
         }
         if (node.Element is IPopupElement popup)
-            _popups.Add(popup);
+            _popups.Add((popup, node));
         foreach (var child in node.Children)
             CollectLayers(child);
     }
@@ -621,12 +674,14 @@ public sealed class DisplayTree
 
         // Paint a selection immediately above its own content and below higher popups.
         if (selectionPopup == null) paintSelection?.Invoke(ctx);
-        foreach (var popup in _popups)
+        foreach (var (popup, node) in _popups)
         {
             if (!IsVisibleOpenPopup(popup)) continue;
             var visualBounds = popup is Element element ? DisplayNode.GetPopupVisualBounds(element) : popup.PopupBounds;
             if (dirtyClip is { } clip && !visualBounds.IntersectsWith(clip)) continue;
-            popup.PaintPopup(ctx);
+            if (popup is Popup content && node.PreparedPaintRevision == content.SubtreePaintRevision)
+                content.PaintRetainedPopup(ctx, node, dirtyClip);
+            else popup.PaintPopup(ctx);
             if (ReferenceEquals(popup, selectionPopup)) paintSelection?.Invoke(ctx);
         }
         if (dirtyClip.HasValue) ctx.PopClip();
@@ -637,10 +692,9 @@ public sealed class DisplayTree
     {
         for (var i = _popups.Count - 1; i >= 0; i--)
         {
-            if (_popups[i] is Element { IsVisible: false } ||
-                _popups[i] is Element hidden && (!hidden.IsCssDisplayed() || hidden.IsCssVisibilityHidden())) continue;
-            if (!_popups[i].IsPopupOpen) continue;
-            var hit = _popups[i].HitTestPopup(point);
+            var popup = _popups[i].Popup;
+            if (!IsVisibleOpenPopup(popup)) continue;
+            var hit = popup.HitTestPopup(point);
             if (hit != null) return hit;
         }
         return null;
@@ -679,7 +733,7 @@ public sealed class DisplayTree
         onScrollbar = false;
         for (var i = _popups.Count - 1; i >= 0; i--)
         {
-            var popup = _popups[i];
+            var popup = _popups[i].Popup;
             if (!IsVisibleOpenPopup(popup) || popup.HitTestPopup(point) is not { } content) continue;
             var scrollbar = HitTestPopupScrollbar(popup, point, includeOwnedChrome);
             onScrollbar = scrollbar != null;
@@ -803,7 +857,7 @@ public sealed class DisplayTree
         var changed = false;
         for (var i = _popups.Count - 1; i >= 0; i--)
         {
-            if (_popups[i] is Select select)
+            if (_popups[i].Popup is Select select)
                 changed |= select.HandlePointerMove(point);
         }
         return changed;
@@ -815,7 +869,7 @@ public sealed class DisplayTree
         var changed = false;
         for (var i = _popups.Count - 1; i >= 0; i--)
         {
-            var popup = _popups[i];
+            var popup = _popups[i].Popup;
             if (!popup.IsPopupOpen || !popup.DismissOnPointerDownOutside || popup.ContainsPopupInteraction(point))
                 continue;
             popup.ClosePopup();
@@ -829,7 +883,7 @@ public sealed class DisplayTree
     {
         for (var i = _popups.Count - 1; i >= 0; i--)
         {
-            var popup = _popups[i];
+            var popup = _popups[i].Popup;
             if (!popup.IsPopupOpen || !popup.CloseOnEscape) continue;
             popup.ClosePopup();
             return true;
@@ -842,7 +896,7 @@ public sealed class DisplayTree
     {
         for (var i = _popups.Count - 1; i >= 0; i--)
         {
-            var popup = _popups[i];
+            var popup = _popups[i].Popup;
             if (!popup.IsPopupOpen) continue;
             if (popup.HandlePopupKey(keyCode, shift, control, alt)) return true;
         }

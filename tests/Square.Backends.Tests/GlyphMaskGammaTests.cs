@@ -21,4 +21,19 @@ public sealed class GlyphMaskGammaTests
         Assert.Equal(new byte[] { 0, 188, 255 }, whiteMask);
         Assert.Equal(black, GlyphMaskGamma.GetBucket(Brush.FromColor(Color.FromRgba(0, 0, 0, 64))));
     }
+
+    [Theory]
+    [InlineData(255, 196, 134, 51, 255)]
+    [InlineData(89, 197, 123, 43, 124)]
+    [InlineData(0, 203, 99, 28, 54)]
+    public void A8CoverageCompositesPremultipliedSourceOverStraightBgra(byte destinationAlpha,
+        byte blue, byte green, byte red, byte alpha)
+    {
+        var ink = new SkiaMaskColor(Color.FromRgb(30, 100, 200), 153);
+        byte[] pixel = [195, 144, 58, destinationAlpha];
+        ink.Blend(pixel, 0);
+        Assert.Equal(new byte[] { 195, 144, 58, destinationAlpha }, pixel);
+        ink.Blend(pixel, 91);
+        Assert.Equal(new byte[] { blue, green, red, alpha }, pixel);
+    }
 }

@@ -38,6 +38,7 @@ namespace Square.ThirdParty.TrueType
         private bool isComposite;
         private bool executingGlyph;
         private readonly bool symmetricSmoothing;
+        private readonly bool monochrome;
 
         private Zone zp0;
         private Zone zp1;
@@ -58,14 +59,15 @@ namespace Square.ThirdParty.TrueType
 
         public bool GridFittingEnabled => !this.inhibitGridFitting;
 
-        private bool BackwardCompatibility => this.executingGlyph &&
+        private bool BackwardCompatibility => !this.monochrome && this.executingGlyph &&
             (this.state.InstructionControl & InstructionControlFlags.DisableBackwardCompatibility) == 0;
         private bool PostIupCompatibility => this.BackwardCompatibility && this.iupXCalled && this.iupYCalled;
 
         public TrueTypeInterpreter(int maxStack, int maxStorage, int maxFunctions, int maxInstructionDefs, int maxTwilightPoints,
-            bool symmetricSmoothing = false)
+            bool symmetricSmoothing = false, bool monochrome = false)
         {
             this.symmetricSmoothing = symmetricSmoothing;
+            this.monochrome = monochrome;
             this.stack = new ExecutionStack(maxStack);
             this.storage = new int[maxStorage];
             this.functions = new InstructionStream[maxFunctions];
@@ -1345,15 +1347,18 @@ namespace Square.ThirdParty.TrueType
                         int result = 0;
                         if ((selector & 0x1) != 0)
                         {
-                            result = 40;
+                            result = this.monochrome ? 35 : 40;
                         }
 
                         // OpenType GETINFO: ClearType-style hinting, fractional origins, and grayscale masks.
                         // Legacy grayscale (selector 32) would select the wrong CVT and DELTA programs.
-                        if ((selector & 64) != 0) result |= 1 << 13;
-                        if ((selector & 1024) != 0) result |= 1 << 17;
-                        if ((selector & 2048) != 0 && this.symmetricSmoothing) result |= 1 << 18;
-                        if ((selector & 4096) != 0) result |= 1 << 19;
+                        if (!this.monochrome)
+                        {
+                            if ((selector & 64) != 0) result |= 1 << 13;
+                            if ((selector & 1024) != 0) result |= 1 << 17;
+                            if ((selector & 2048) != 0 && this.symmetricSmoothing) result |= 1 << 18;
+                            if ((selector & 4096) != 0) result |= 1 << 19;
+                        }
                         this.stack.Push(result);
                     }
 
@@ -1694,8 +1699,12 @@ namespace Square.ThirdParty.TrueType
                 point = this.state.Rp1;
             }
 
-            float distance = this.Project(zone.GetCurrent(point) - zone.GetOriginal(point));
-            return this.GrayscaleDisplacement(distance * this.state.Freedom / this.fdotp);
+            // SHP, SHC and SHZ measure the change between two 26.6 point positions. A residual
+            // fraction from scaling the design outline can otherwise move the next MDAP a whole row.
+            var current = QuantizeF26Dot6(zone.GetCurrent(point));
+            var original = QuantizeF26Dot6(zone.GetOriginal(point));
+            var distance = QuantizeF26Dot6(this.Project(current - original));
+            return this.GrayscaleDisplacement(QuantizeF26Dot6(distance * this.state.Freedom / this.fdotp));
         }
 
         private TouchState GetTouchState()
@@ -1936,6 +1945,8 @@ namespace Square.ThirdParty.TrueType
         private static float F26Dot6ToFloat(int value) => value / 64.0f;
 
         private static float QuantizeF26Dot6(float value) => MathF.Round(value * 64, MidpointRounding.AwayFromZero) / 64;
+
+        internal static Vector2 QuantizeF26Dot6(Vector2 value) => new(QuantizeF26Dot6(value.X), QuantizeF26Dot6(value.Y));
 
         private static int FloatToF26Dot6(float value) => (int)Math.Round(value * 64.0f);
 

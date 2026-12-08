@@ -42,6 +42,8 @@
     <None Include="ThirdParty\Yoga\THIRD-PARTY-NOTICES.txt" Pack="true" PackagePath="licenses\Square.Yoga.txt" />
     <None Update="ThirdParty\TrueType\*.txt;ThirdParty\TrueType\LICENSE.*" Pack="true"
           PackagePath="licenses\TrueType\%(Filename)%(Extension)" />
+    <None Update="ThirdParty\Blend2D\LICENSE.md" Pack="true" PackagePath="licenses\Blend2D\LICENSE.md" />
+    <None Update="ThirdParty\Skia\LICENSE.txt" Pack="true" PackagePath="licenses\Skia\LICENSE.txt" CopyToOutputDirectory="PreserveNewest" TargetPath="licenses\Skia\LICENSE.txt" />
   </ItemGroup>
 
   <ItemGroup>

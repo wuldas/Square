@@ -19,6 +19,7 @@ public class Image : UIElement, ITextSelectable
     private TimeSpan _remainingFrameDelay;
     private long _frameDeadline;
     private bool _frameScheduled;
+    private bool _sourceLoadingEnabled = true;
 
     /// <summary>图像源地址。</summary>
     public string Source { get => GetProperty<string>(nameof(Source)) ?? ""; set => SetProperty(nameof(Source), value); }
@@ -26,6 +27,21 @@ public class Image : UIElement, ITextSelectable
     public Square.Graphics.Image? ImageContent { get => GetProperty<Square.Graphics.Image>(nameof(ImageContent)); set => SetProperty(nameof(ImageContent), value); }
     /// <summary>加载过程中遇到的错误（如有）。</summary>
     public Exception? Error { get; private set; }
+
+    /// <summary>暂停源加载时取消请求并释放已解码的帧，恢复时重新加载当前 Source。</summary>
+    protected bool SourceLoadingEnabled
+    {
+        get => _sourceLoadingEnabled;
+        set
+        {
+            if (_sourceLoadingEnabled == value) return;
+            _sourceLoadingEnabled = value;
+            if (IsAttached) BeginSourceLoad();
+        }
+    }
+
+    /// <summary>源图像的固有尺寸变化。布局尺寸独立于图像的控件只需标记绘制失效。</summary>
+    protected virtual void InvalidateImageSize() => InvalidateLayout();
 
     /// <inheritdoc/>
     public string SelectableText => Source;
@@ -54,7 +70,8 @@ public class Image : UIElement, ITextSelectable
     protected override void OnAttachedCore()
     {
         base.OnAttachedCore();
-        if (_frameSource == null && ImageContent == null && !string.IsNullOrWhiteSpace(Source)) BeginSourceLoad();
+        if (SourceLoadingEnabled && _loadCancellation == null && _frameSource == null && ImageContent == null &&
+            !string.IsNullOrWhiteSpace(Source)) BeginSourceLoad();
         else ResumeAnimation();
     }
 
@@ -163,10 +180,10 @@ public class Image : UIElement, ITextSelectable
         CancelPendingLoad();
         DisposeLoadedSource();
         Error = null;
-        InvalidateLayout();
+        InvalidateImageSize();
 
         var source = Source;
-        if (!IsAttached || ImageContent != null || string.IsNullOrWhiteSpace(source)) return;
+        if (!SourceLoadingEnabled || !IsAttached || ImageContent != null || string.IsNullOrWhiteSpace(source)) return;
 
         var cancellation = new CancellationTokenSource();
         _loadCancellation = cancellation;
@@ -230,7 +247,7 @@ public class Image : UIElement, ITextSelectable
         _frameIndex = 0;
         _completedPlays = 0;
         Error = null;
-        InvalidateLayout();
+        InvalidateImageSize();
         DispatchEvent(new Event("load", new EventInit { Bubbles = true }));
         ResumeAnimation();
     }

@@ -1483,6 +1483,8 @@ public class Image : UIElement
     public string Source { get; set; }
     public Square.Graphics.Image? ImageContent { get; set; }
     public Exception? Error { get; }
+    protected bool SourceLoadingEnabled { get; set; }
+    protected virtual void InvalidateImageSize();
 }
 ```
 
@@ -1501,6 +1503,8 @@ HTTP 加载器使用但不释放调用方注入的 `HttpClient`。嵌入资源 U
 通过 `Source` 加载的图片资源由控件拥有，改变 `Source` 或卸载控件会取消旧请求并释放旧文档。动画在控件挂载且可见时自动播放，隐藏时暂停并从剩余帧时长恢复。成功派发冒泡的 `load`，失败设置只读 `Error` 并派发冒泡的 `loaderror`；失败不会在 UI Dispatcher 上抛出。
 
 `ImageContent` 仍可直接接收调用方管理的 `Bitmap` 或 `VectorImage`，不会转移所有权。手动内容优先显示并禁用 `Source` 自动加载，此时 `Source` 仅作为替代文本；清空 `ImageContent` 后会重新加载非空 `Source`。
+
+派生控件可将 `SourceLoadingEnabled` 设为 `false`，取消当前源请求并释放已解码的帧。恢复为 `true` 会在控件挂载时加载当前 `Source`。源图像尺寸变化默认触发布局失效。由外框固定尺寸的缩略图可重写 `InvalidateImageSize()`，只调用 `InvalidatePaint()`。
 
 `Image` 支持 CSS `object-fit: fill | contain | cover | none | scale-down`（默认 `fill`）。图片按控件内容盒绘制，扣除 CSS border 和 padding；`contain` 保持比例完整显示，`cover` 保持比例铺满并裁剪，`none` 使用固有尺寸，`scale-down` 仅等比缩小。位图、Source 动画帧与矢量图使用相同规则，固定居中（暂未支持 `object-position`）。该属性不继承，仅影响绘制，不改变控件测量或布局尺寸。
 
@@ -1870,6 +1874,10 @@ public static class RenderBackendRegistry
     public static IReadOnlyCollection<string> AvailableNames { get; }
 }
 ```
+
+`Square.Backends.RenderBackendFactory` 的 `UseBlend2DText` 启用 Blend2D 排版与轮廓绘制。该模式下，`AliasedTextMaxDevicePixels` 指定关闭字形抗锯齿的最大设备字号，包含边界，默认值为 `0`。应用也可通过 `Square.Software.AliasedTextMaxDevicePixels` 运行时配置指定该值。
+
+`RenderBackendFactory.SkiaTextMaxDevicePixels` 选择使用 C# 灰度掩码绘制的最大设备字号，包含边界，默认值为 `0`。对应的运行时配置为 `Square.Software.SkiaTextMaxDevicePixels`。该路径使用 Blend2D 的字形索引、位置和基线，以及移植自 Skia 的亚像素定位、字形伽马和 A8 像素合成。
 
 ### BitmapPngEncoder
 

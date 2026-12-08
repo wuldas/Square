@@ -5,12 +5,13 @@ using Square.Text.Glyph;
 
 namespace Square.Text;
 
-internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShapingFontSource<FontEntry>
+internal sealed class OpenTypeTextLayoutProvider(bool blendText = false) : ITextLayoutProvider, IShapingFontSource<FontEntry>
 {
     internal static OpenTypeTextLayoutProvider Shared { get; } = new();
+    internal static OpenTypeTextLayoutProvider Blend2D { get; } = new(true);
 
     private const int MaxCachedCharacters = 65536;
-    private readonly object _gate = new();
+    private readonly Lock _gate = new();
     private readonly FontCollection _fonts = FontCollection.Shared;
     private readonly Dictionary<LayoutKey, ShapedParagraph<FontEntry>?> _layouts = [];
     private readonly ConditionalWeakTable<TextLayout, InstanceLayout> _largeLayouts = new();
@@ -50,7 +51,8 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
         {
             EnsureFontsCurrent();
             var key = new LayoutKey(layout.Text, layout.Font.Family, layout.Font.Size, layout.Font.Weight,
-                layout.Font.Style, layout.Font.UseLiteralFamily, string.Join('\0', layout.Font.FallbackFamilies),
+                layout.Font.Style, layout.Font.UseLiteralFamily, layout.Font.FallbackFamilies.Count == 0
+                    ? string.Empty : string.Join('\0', layout.Font.FallbackFamilies),
                 layout.MaxSize.Width, layout.Alignment, layout.Direction, layout.UnicodeBidi,
                 layout.LineHeight, layout.WrappingOptions);
             var large = layout.Text.Length > MaxCachedCharacters;
@@ -69,7 +71,7 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
                 return snapshot != null;
             }
             var paragraph = TryGetFontMetrics(layout.Font, out var metrics)
-                ? ShapedParagraph<FontEntry>.Shape(layout, this, metrics) : null;
+                ? ShapedParagraph<FontEntry>.Shape(layout, this, metrics, blendText) : null;
             if (large) _largeLayouts.Add(layout, new InstanceLayout(key, paragraph));
             else
             {
@@ -110,13 +112,32 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
     public bool TryGetFontMetrics(Font font, out FontMetrics metrics)
     {
         var primary = ResolvePrimary(font);
-        if (primary != null) return primary.TryGetFontMetrics(Math.Max(1, font.Size), out metrics);
+        if (primary?.AcquireFontInfo() is { } info)
+        {
+            metrics = info.GetMetrics(Math.Max(1, font.Size), blendText);
+            return true;
+        }
         metrics = default;
         return false;
     }
 
     public bool TryGetGlyphMetrics(Font font, Rune rune, out GlyphMetrics metrics)
     {
+        if (blendText)
+        {
+            lock (_gate)
+            {
+                EnsureFontsCurrent();
+                var face = ((IShapingFontSource<FontEntry>)this).ResolveTypeface(font, rune.ToString());
+                if (face?.AcquireFontInfo() is { } info)
+                {
+                    var glyph = info.GetGlyph(rune.Value);
+                    var size = Math.Max(1, font.Size);
+                    metrics = new GlyphMetrics(info.GetAdvance(glyph, size), info.GetBounds(glyph, size));
+                    return true;
+                }
+            }
+        }
         // Nominal metrics remain available for glyphs that use the existing platform path.
         return SystemTextMeasurementRegistration.MetricsProvider.TryGetGlyphMetrics(font, rune, out metrics);
     }
@@ -171,7 +192,7 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
     {
         if (_shapers.TryGetValue(face, out var existing)) return existing;
         if (face.AcquireFontInfo() is not { } info) return null;
-        var shaper = info.CreateFont(ShapedParagraph<FontEntry>.ShapingScale);
+        var shaper = info.CreateFont(blendText ? info.UnitsPerEm : ShapedParagraph<FontEntry>.ShapingScale);
         if (_shapers.Count >= 32)
         {
             foreach (var old in _shapers.Values) old.Dispose();
@@ -193,7 +214,7 @@ internal sealed class OpenTypeTextLayoutProvider : ITextLayoutProvider, IShaping
             var key = (face, glyphs[i], size);
             if (!_inkBounds.TryGet(key, out var ink))
             {
-                ink = info.GetLayoutInkBounds(glyphs[i], size);
+                ink = blendText ? info.GetBounds(glyphs[i], size) : info.GetLayoutInkBounds(glyphs[i], size);
                 _inkBounds.Add(key, ink, 16);
             }
             bounds[i] = ink;

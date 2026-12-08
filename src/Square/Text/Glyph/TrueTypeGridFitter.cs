@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Buffers.Binary;
 using System.Numerics;
 using Square.ThirdParty.TrueType;
@@ -25,7 +24,7 @@ internal sealed class TrueTypeGridFitter
     private readonly bool _forceIntegerPpem;
     private readonly int _ascender;
     private readonly int _descender;
-    private readonly Dictionary<float, TrueTypeInterpreter?> _prepared = [];
+    private readonly Dictionary<(float Size, bool Monochrome), TrueTypeInterpreter?> _prepared = [];
 
     private TrueTypeGridFitter(ReadOnlyMemory<byte> data, int offset, ReadOnlyMemory<byte> limits, int locationSize, bool forceIntegerPpem)
     {
@@ -57,7 +56,7 @@ internal sealed class TrueTypeGridFitter
     {
         var limits = FindTable(data, offset, "maxp"u8);
         if (limits.Length < 32 || BinaryPrimitives.ReadUInt32BigEndian(limits.Span) != 0x00010000 ||
-            ReadUInt16(limits.Span, 26) == 0 || !FindTable(data, offset, "gvar"u8).IsEmpty) return null;
+            !FindTable(data, offset, "gvar"u8).IsEmpty) return null;
         var head = FindTable(data, offset, "head"u8).Span;
         var hhea = FindTable(data, offset, "hhea"u8).Span;
         if (head.Length < 54 || hhea.Length < 36) return null;
@@ -76,16 +75,17 @@ internal sealed class TrueTypeGridFitter
             ? fitter : null;
     }
 
-    internal bool TryDraw(ushort glyph, float size, int unitsPerEm, GlyphOutline outline)
+    internal bool TryDraw(ushort glyph, float size, int unitsPerEm, GlyphOutline outline, bool monochrome = false)
     {
-        if (glyph >= _glyphCount || !GridFitEnabled(size, out var symmetricSmoothing)) return false;
+        if (glyph >= _glyphCount || ReadUInt16(_limits.Span, 26) == 0 ||
+            !GridFitEnabled(size, monochrome, out var symmetricSmoothing)) return false;
         // OpenType head.flags bit 3 requires integer ppem for both the outline and the hint program's CVT.
         if (_forceIntegerPpem) size = RoundPixel(size);
         if (size <= 0) return false;
         var scale = size / unitsPerEm;
         try
         {
-            var interpreter = GetInterpreter(scale, size, symmetricSmoothing);
+            var interpreter = GetInterpreter(scale, size, symmetricSmoothing, monochrome);
             if (interpreter == null || !interpreter.GridFittingEnabled) return false;
             var glyphsLeft = 128;
             if (ReadGlyph(glyph, scale, interpreter, 0, ref glyphsLeft) is not { Fitted: true } fitted ||
@@ -98,9 +98,12 @@ internal sealed class TrueTypeGridFitter
             {
                 var point = points[i].Point;
                 if (!(MathF.Abs(point.X - fittedOrigin) <= 32768 && MathF.Abs(point.Y) <= 32768)) return false;
+                // The scan converter receives fitted 26.6 points. Preserve design precision while
+                // the font program runs, then put its endpoints on the rasterizer's subpixel grid.
+                if (!monochrome && !symmetricSmoothing) points[i].Point = TrueTypeInterpreter.QuantizeF26Dot6(point);
             }
-            WriteContours(points, contours, fittedOrigin, outline);
             outline.SymmetricSmoothing = symmetricSmoothing;
+            WriteContours(points, contours, fittedOrigin, outline);
             return true;
         }
         catch (Exception ex) when (ex is InvalidDataException or IndexOutOfRangeException or ArgumentOutOfRangeException or OverflowException
@@ -111,7 +114,24 @@ internal sealed class TrueTypeGridFitter
         }
     }
 
-    private GlyphPoints? ReadGlyph(ushort glyph, float scale, TrueTypeInterpreter interpreter, int depth, ref int glyphsLeft)
+    internal bool TryDrawUnhinted(ushort glyph, GlyphOutlineSink outline)
+    {
+        try
+        {
+            var glyphsLeft = 128;
+            if (ReadGlyph(glyph, 1, null, 0, ref glyphsLeft) is not { } raw) return false;
+            WriteContours(raw.Points, raw.Contours, raw.Points[^PhantomCount].Point.X, outline);
+            return true;
+        }
+        catch (Exception ex) when (ex is InvalidDataException or IndexOutOfRangeException or ArgumentOutOfRangeException or OverflowException)
+        {
+            return false;
+        }
+    }
+
+    internal int GetAdvance(ushort glyph) => ReadUInt16(_metrics.Span, 4 * Math.Min(glyph, _metricCount - 1));
+
+    private GlyphPoints? ReadGlyph(ushort glyph, float scale, TrueTypeInterpreter? interpreter, int depth, ref int glyphsLeft)
     {
         if (glyph >= _glyphCount || depth > 16 || --glyphsLeft < 0) return null;
         var locations = _locations.Span;
@@ -134,7 +154,7 @@ internal sealed class TrueTypeGridFitter
     }
 
     private GlyphPoints? ReadSimpleGlyph(ushort glyph, ReadOnlyMemory<byte> data, int contourCount, float scale,
-        TrueTypeInterpreter interpreter)
+        TrueTypeInterpreter? interpreter)
     {
         var span = data.Span;
         if (contourCount > MaxPoints || (contourCount > 0 && contourCount > (span.Length - 12) / 2)) return null;
@@ -158,7 +178,7 @@ internal sealed class TrueTypeGridFitter
     }
 
     private GlyphPoints? ReadCompositeGlyph(ushort glyph, ReadOnlyMemory<byte> data, float scale,
-        TrueTypeInterpreter interpreter, int depth, ref int glyphsLeft)
+        TrueTypeInterpreter? interpreter, int depth, ref int glyphsLeft)
     {
         // Components are fitted at the same size before transforming and joining their contours.
         // Parent instructions refer to the resulting point order (FreeType ttgload.c, TT_Hint_Glyph).
@@ -196,7 +216,7 @@ internal sealed class TrueTypeGridFitter
                     translation.X *= MathF.Sqrt(transform.M11 * transform.M11 + transform.M21 * transform.M21);
                     translation.Y *= MathF.Sqrt(transform.M12 * transform.M12 + transform.M22 * transform.M22);
                 }
-                if (flags.HasFlag(CompositeFlags.RoundOffset))
+                if (interpreter != null && flags.HasFlag(CompositeFlags.RoundOffset))
                 {
                     translation = new Vector2(RoundPixel(translation.X), RoundPixel(translation.Y));
                     fitted = true;
@@ -294,127 +314,72 @@ internal sealed class TrueTypeGridFitter
         return instructions;
     }
 
-    private static bool Hint(TrueTypeInterpreter interpreter, ControlPoint[] points, ushort[] contours,
+    private static bool Hint(TrueTypeInterpreter? interpreter, ControlPoint[] points, ushort[] contours,
         ReadOnlyMemory<byte> instructions, bool isComposite)
     {
-        if (instructions.IsEmpty) return false;
+        if (interpreter == null || instructions.IsEmpty) return false;
         ControlPoint[] original;
         lock (interpreter)
             if (!interpreter.HintGlyph(points, contours, instructions, isComposite, out original)) return false;
 
-        if (!CollapsedOutlineEdges(original, points, contours)) return true;
-        // A zero-width stroke has no area for the grayscale rasterizer. Restore the component as well,
-        // since a composite glyph may still use these points for attachment or its own hint program.
+        // A font may deliberately align opposite sides of a counter or shared boundary at small
+        // sizes. Keep the fitted strokes around it. Only an ink contour flattened onto a line has
+        // lost its entire drawable area; restore its own points without undoing the other contours.
+        var start = 0;
+        var hasFittedArea = false;
+        var restored = false;
+        foreach (var last in contours)
+        {
+            var count = last + 1 - start;
+            var contour = points.AsSpan(start, count);
+            if (!IsCollinear(contour)) hasFittedArea = true;
+            else if (!IsCollinear(original.AsSpan(start, count)))
+            {
+                original.AsSpan(start, count).CopyTo(contour);
+                restored = true;
+            }
+            start += count;
+        }
+        if (!restored || hasFittedArea) return true;
         original.CopyTo(points, 0);
         return false;
     }
 
-    private static bool CollapsedOutlineEdges(ControlPoint[] original, ControlPoint[] fitted, ushort[] contours)
+    private static bool IsCollinear(ReadOnlySpan<ControlPoint> contour)
     {
-        var capacity = fitted.Length - PhantomCount;
-        FlatEdge[]? rented = null;
-        Span<FlatEdge> edges = capacity <= 96 ? stackalloc FlatEdge[capacity] :
-            (rented = ArrayPool<FlatEdge>.Shared.Rent(capacity));
-        try
+        var origin = contour[0].Point;
+        var direction = Vector2.Zero;
+        foreach (ref readonly var point in contour[1..])
         {
-            var count = 0;
-            var start = 0;
-            foreach (int end in contours)
-            {
-                for (var i = start; i <= end; i++)
-                {
-                    var previous = i == start ? end : i - 1;
-                    if (!original[previous].OnCurve || !original[i].OnCurve || !fitted[previous].OnCurve || !fitted[i].OnCurve) continue;
-                    var a = original[previous].Point;
-                    var b = original[i].Point;
-                    var p = fitted[previous].Point;
-                    var q = fitted[i].Point;
-                    if (a.Y == b.Y && a.X != b.X && p.Y == q.Y && p.X != q.X)
-                        edges[count++] = new FlatEdge(false, p.Y, a.Y, p.X, q.X);
-                    else if (a.X == b.X && a.Y != b.Y && p.X == q.X && p.Y != q.Y)
-                        edges[count++] = new FlatEdge(true, p.X, a.X, p.Y, q.Y);
-                }
-                start = end + 1;
-            }
-            if (count < 2) return false;
-            var flat = edges[..count];
-            flat.Sort(static (a, b) =>
-            {
-                var axis = a.Vertical.CompareTo(b.Vertical);
-                if (axis != 0) return axis;
-                var level = a.Level.CompareTo(b.Level);
-                return level != 0 ? level : a.Start.CompareTo(b.Start);
-            });
-            EdgeReach forward = default, backward = default;
-            for (var i = 0; i < flat.Length; i++)
-            {
-                var edge = flat[i];
-                if (i > 0 && (edge.Vertical != flat[i - 1].Vertical || edge.Level != flat[i - 1].Level))
-                    forward = backward = default;
-                if (edge.From < edge.To)
-                {
-                    if (backward.Overlaps(edge)) return true;
-                    forward.Add(edge);
-                }
-                else
-                {
-                    if (forward.Overlaps(edge)) return true;
-                    backward.Add(edge);
-                }
-            }
-            return false;
+            var offset = point.Point - origin;
+            if (direction == Vector2.Zero) direction = offset;
+            else if ((double)direction.X * offset.Y != (double)direction.Y * offset.X) return false;
         }
-        finally { if (rented != null) ArrayPool<FlatEdge>.Shared.Return(rented); }
+        return true;
     }
 
-    private readonly record struct FlatEdge(bool Vertical, float Level, float OriginalLevel, float From, float To)
-    {
-        public float Start => Math.Min(From, To);
-        public float End => Math.Max(From, To);
-    }
-
-    // Sweep each fitted coordinate in interval order. Two furthest ends from distinct original
-    // coordinates suffice to detect overlap even in outlines with thousands of collinear edges.
-    private struct EdgeReach
-    {
-        private FlatEdge? _furthest, _other;
-
-        public readonly bool Overlaps(FlatEdge edge) =>
-            (_furthest?.OriginalLevel == edge.OriginalLevel ? _other : _furthest) is { } prior && prior.End > edge.Start;
-
-        public void Add(FlatEdge edge)
-        {
-            if (_furthest == null || edge.End > _furthest.Value.End)
-            {
-                if (_furthest?.OriginalLevel != edge.OriginalLevel) _other = _furthest;
-                _furthest = edge;
-            }
-            else if (_furthest.Value.OriginalLevel != edge.OriginalLevel && (_other == null || edge.End > _other.Value.End))
-                _other = edge;
-        }
-    }
-
-    private TrueTypeInterpreter? GetInterpreter(float scale, float size, bool symmetricSmoothing)
+    private TrueTypeInterpreter? GetInterpreter(float scale, float size, bool symmetricSmoothing, bool monochrome)
     {
         lock (_prepared)
         {
-            if (!_prepared.TryGetValue(size, out var interpreter))
+            var key = (size, monochrome);
+            if (!_prepared.TryGetValue(key, out var interpreter))
             {
                 if (_prepared.Count == 4) _prepared.Clear();
                 // Retain failures at this size to avoid running the same broken font or size program again.
-                _prepared.Add(size, null);
+                _prepared.Add(key, null);
                 var limits = _limits.Span;
                 interpreter = new TrueTypeInterpreter(ReadUInt16(limits, 24), ReadUInt16(limits, 18),
-                    ReadUInt16(limits, 20), ReadUInt16(limits, 22), ReadUInt16(limits, 16), symmetricSmoothing);
+                    ReadUInt16(limits, 20), ReadUInt16(limits, 22), ReadUInt16(limits, 16), symmetricSmoothing, monochrome);
                 interpreter.InitializeFunctionDefs(_fontProgram);
                 interpreter.SetControlValueTable(_controlValues, scale, size, _sizeProgram);
-                _prepared[size] = interpreter;
+                _prepared[key] = interpreter;
             }
             return interpreter;
         }
     }
 
-    private bool GridFitEnabled(float size, out bool symmetricSmoothing)
+    private bool GridFitEnabled(float size, bool monochrome, out bool symmetricSmoothing)
     {
         var ppem = RoundPixel(size);
         // Without a v1 gasp preference, Natural uses symmetric smoothing above 20 ppem.
@@ -431,7 +396,7 @@ internal sealed class TrueTypeGridFitter
                     if (ppem > ReadUInt16(gasp, range)) continue;
                     var behavior = ReadUInt16(gasp, range + 2);
                     if (ReadUInt16(gasp, 0) == 1) symmetricSmoothing = (behavior & 0x0008) != 0;
-                    return (behavior & 0x0005) != 0;
+                    return (behavior & (monochrome ? 0x0001 : 0x0005)) != 0;
                 }
             }
         }
@@ -475,7 +440,7 @@ internal sealed class TrueTypeGridFitter
         return delta;
     }
 
-    private static void WriteContours(ControlPoint[] points, ushort[] contours, float originX, GlyphOutline outline)
+    private static void WriteContours(ControlPoint[] points, ushort[] contours, float originX, GlyphOutlineSink outline)
     {
         var first = 0;
         foreach (int last in contours)
@@ -509,7 +474,7 @@ internal sealed class TrueTypeGridFitter
     private uint ReadLocation(ReadOnlySpan<byte> locations, int index) => _locationSize == 2
         ? 2u * ReadUInt16(locations, index * 2) : BinaryPrimitives.ReadUInt32BigEndian(locations[(index * 4)..]);
 
-    private static ReadOnlyMemory<byte> FindTable(ReadOnlyMemory<byte> data, int offset, ReadOnlySpan<byte> tag)
+    internal static ReadOnlyMemory<byte> FindTable(ReadOnlyMemory<byte> data, int offset, ReadOnlySpan<byte> tag)
     {
         if (offset < 0 || offset > data.Length - 12) return default;
         var directory = data.Span[offset..];

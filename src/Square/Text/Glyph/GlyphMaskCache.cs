@@ -3,17 +3,18 @@ namespace Square.Text.Glyph;
 internal sealed class GlyphMaskCache
 {
     private const int MaxBytes = 4 * 1024 * 1024;
+    private readonly Lock _gate = new();
     private readonly GlyphLruCache<Key, RasterizedGlyph?> _masks = new(4096, MaxBytes);
     private readonly List<GlyphOutline.Edge> _scratchEdges = [];
 
     internal RasterizedGlyph? Get(FontEntry face, ushort index, float size, float subpixelX, byte? gammaBucket)
     {
-        lock (_masks) return GetOrCreate(new Key(face, index, size, subpixelX, gammaBucket));
+        lock (_gate) return GetOrCreate(new Key(face, index, size, subpixelX, gammaBucket));
     }
 
     internal void Clear()
     {
-        lock (_masks) _masks.Clear();
+        lock (_gate) _masks.Clear();
     }
 
     private RasterizedGlyph? GetOrCreate(Key key)

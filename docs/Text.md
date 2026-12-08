@@ -115,7 +115,17 @@ public sealed class TextLayout
 
 共享字形路径通过 HarfBuzz 读取 TrueType 和 CFF 轮廓，再由 C# 按 Skia 的解析抗锯齿思路积分扫描带，生成 8 位灰度掩码。对同一字体文件、字形编号、设备像素字号和位置，各平台计算同一份覆盖率。绘制时按前景亮度，从八档 sRGB gamma 和对比度表中选择一档修正边缘覆盖率。共享路径按设备像素字号和 `gasp` 表对静态 TrueType 字形执行网格拟合，包括复合字形的组件与父字形指令，并沿用 HarfBuzz 的字形步进。可变 TrueType、CFF 和无法执行指令的字形使用原始轮廓。 [Skia 解析抗锯齿源码](https://github.com/mono/skia/blob/0aa2d542e833ffd1d4d1b68a5152375e7f65ce11/src/core/SkScan_AAAPath.cpp#L34-L88) · [Skia 字形 gamma 源码](https://github.com/mono/skia/blob/0aa2d542e833ffd1d4d1b68a5152375e7f65ce11/src/core/SkMaskGamma.cpp#L74-L131)
 
-TrueType 字体程序通过 `GETINFO` 获得亚像素定位、灰度输出和当前字号的平滑模式。拟合后的字形在非对称模式下按像素行中心采样并保留水平方向的覆盖率，在对称模式下按像素面积积分。文字布局使用拟合轮廓的像素边界计算可见字迹的位置，光标和换行继续使用整形后的步进。
+TrueType 字体程序通过 `GETINFO` 获得亚像素定位、灰度输出和当前字号的平滑模式。跟随参考点移动的指令以 1/64 像素精度计算位移。拟合后两个轮廓可以共享边缘。如果一条原本有面积的轮廓被压成一条直线，就恢复该轮廓的点，其余轮廓保留拟合结果。
+
+非对称模式用 1/64 像素精度的拟合轮廓判断笔画是否覆盖像素行中心，恰好落在中心的边缘也计入。细笔画从两个空的行中心之间穿过时，内部笔画按实际面积计入一行。若相邻候选行只有一行在字形的有效行范围内，末端竖钩等细笔画按水平覆盖长度计入该行。对称模式按像素面积积分。文字布局使用拟合轮廓的像素边界计算可见字迹的位置，光标和换行继续使用整形后的步进。
+
+桌面应用可以设置 .NET 运行时开关 `Square.Software.Blend2DText`，或在创建软件后端时设置 `RenderBackendFactory.UseBlend2DText`。该模式按 Blend2D 0.21.2 的 `latn` / `DFLT` 默认特性处理常见横排文本，包括单字替换、连字、字偶调整和传统字偶距。它保留字体设计单位的步进和偏移，在绘制时变换到设备坐标。复杂文字、变体选择符、彩色字形和此路径尚未实现的 OpenType 查找使用已有的 HarfBuzz 整形。字体回退、段落换行、光标和选区由 Square 负责。[上游排版源码](https://github.com/blend2d/blend2d/blob/def0d1238c3e5d0983bb848e5676049d829e435b/blend2d/opentype/otlayout.cpp)
+
+此模式从未拟合的 TrueType 与 CFF 轮廓生成边，在设备空间以 0.20 px 的容差细分曲线，按 1/256 px 坐标累计有向面积，一次填充同一字体连续字形的非零绕组。小字号和分数基线直接使用灰度覆盖率。着色与合成使用软件后端的目标表面。[上游光栅源码](https://github.com/blend2d/blend2d/blob/def0d1238c3e5d0983bb848e5676049d829e435b/blend2d/raster/analyticrasterizer_p.h) · [C# 移植与许可证](../src/Square/ThirdParty/Blend2D/)
+
+设置 `Square.Software.AliasedTextMaxDevicePixels` 可按设备字号关闭抗锯齿。例如设为 `15` 时，12 px 字在 125% 缩放下使用单色字形，在 150% 缩放下使用灰度覆盖率。Windows 已安装字体按整形选定的字体、字重和字形索引取 GDI 单色位图。自定义字体和其他桌面平台使用可用的 TrueType 单色网格拟合，并对错过采样中心的细笔画进行双向扫描。单色绘制将每个字形的落点对齐到设备像素，文字排版继续使用原有步进和基线。
+
+启用 Blend2D 排版的桌面应用可将 `Square.Software.SkiaTextMaxDevicePixels` 设为 `15`。设备字号小于或等于 15 时，软件后端按原有字形索引和坐标，以 C# 执行静态 TrueType 网格拟合、灰度扫描转换、前景伽马修正和 A8 掩码合成。静态 TrueType 的原始轮廓也可通过 C# 读取。CFF、可变字体及部分嵌入位图的字体数据沿用 HarfBuzz 服务。原生 Windows Skia 使用 DirectWrite 生成覆盖率，两种实现的边缘像素可能不同。[Skia A8 合成源码](https://github.com/mono/skia/blob/0aa2d542e833ffd1d4d1b68a5152375e7f65ce11/src/opts/SkBlitMask_opts.h#L356-L393) · [C# 实现和许可证](../src/Square/ThirdParty/Skia/)
 
 ### 5.3 完整排版（M7）
 

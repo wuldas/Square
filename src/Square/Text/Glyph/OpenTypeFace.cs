@@ -8,17 +8,21 @@ internal sealed class OpenTypeFace
     private readonly HarfBuzzSharp.Font _font;
     private readonly ReadOnlyMemory<byte> _data;
     private readonly Lazy<TrueTypeGridFitter?> _gridFitter;
+    internal Lazy<BlendOpenTypeLayout> BlendLayout { get; }
     private readonly int _ascent;
     private readonly int _descent;
     private readonly int _lineGap;
+    private readonly (int Ascent, int Descent, int Gap) _blendMetrics;
 
     private OpenTypeFace(HarfBuzzSharp.Face face, ReadOnlyMemory<byte> data, int offset)
     {
         Face = face;
         _data = data;
         UnitsPerEm = face.UnitsPerEm;
+        GlyphCount = face.GlyphCount;
         _font = CreateFont(UnitsPerEm);
         _gridFitter = new(() => TrueTypeGridFitter.Create(data, offset));
+        BlendLayout = new(() => new BlendOpenTypeLayout(data, offset));
         BitmapStrikeCacheKey = face.HasColorPng ? new object() : null;
         HasColorGlyphs = BitmapStrikeCacheKey != null || face.HasPalettes || face.HasColorSvg;
 
@@ -28,6 +32,12 @@ internal sealed class OpenTypeFace
         _ascent = BinaryPrimitives.ReadInt16BigEndian(table[4..]);
         _descent = BinaryPrimitives.ReadInt16BigEndian(table[6..]);
         _lineGap = BinaryPrimitives.ReadInt16BigEndian(table[8..]);
+        using var os2 = face.ReferenceTable(new HarfBuzzSharp.Tag('O', 'S', '/', '2'));
+        var os = os2.AsSpan();
+        _blendMetrics = os.Length >= 78 && (BinaryPrimitives.ReadUInt16BigEndian(os[62..]) & 0x80) != 0
+            ? (BinaryPrimitives.ReadInt16BigEndian(os[68..]), Math.Abs((int)BinaryPrimitives.ReadInt16BigEndian(os[70..])),
+                BinaryPrimitives.ReadInt16BigEndian(os[72..]))
+            : (_ascent, Math.Abs(_descent), _lineGap);
     }
 
     private HarfBuzzSharp.Face Face { get; }
@@ -35,7 +45,7 @@ internal sealed class OpenTypeFace
     internal bool HasColorGlyphs { get; }
     // A cached PNG strike should not keep the entire font file or its native face alive.
     internal object? BitmapStrikeCacheKey { get; }
-    internal int GlyphCount => Face.GlyphCount;
+    internal int GlyphCount { get; }
 
     internal static OpenTypeFace? Load(ReadOnlyMemory<byte> bytes, int index)
     {
@@ -102,6 +112,9 @@ internal sealed class OpenTypeFace
 
     internal float GetAdvance(ushort index, float size) => _font.GetHorizontalGlyphAdvance(index) * (size / UnitsPerEm);
 
+    internal float GetMaskAdvance(ushort index, float size) => _gridFitter.Value is { } reader
+        ? reader.GetAdvance(index) * (size / UnitsPerEm) : GetAdvance(index, size);
+
     internal Rect GetBounds(ushort index, float size)
     {
         if (!_font.TryGetGlyphExtents(index, out var bounds)) return default;
@@ -121,19 +134,25 @@ internal sealed class OpenTypeFace
         return GetBounds(index, size);
     }
 
-    internal FontMetrics GetMetrics(float size)
+    internal FontMetrics GetMetrics(float size, bool blendText = false)
     {
         var scale = size / UnitsPerEm;
-        var ascent = -_ascent * scale;
-        var descent = -_descent * scale;
-        return new FontMetrics(ascent, ascent, descent, descent, _lineGap * scale);
+        var ascent = -(blendText ? _blendMetrics.Ascent : _ascent) * scale;
+        var descent = (blendText ? _blendMetrics.Descent : -_descent) * scale;
+        return new FontMetrics(ascent, ascent, descent, descent, (blendText ? _blendMetrics.Gap : _lineGap) * scale);
     }
 
-    internal void DrawGlyph(ushort index, GlyphOutline outline) => HarfBuzzGlyphOutline.Draw(_font, index, outline);
+    internal void DrawGlyph(ushort index, GlyphOutlineSink outline) => HarfBuzzGlyphOutline.Draw(_font, index, outline);
 
-    internal bool TryDrawGridFittedGlyph(ushort index, float size, GlyphOutline outline)
+    internal void DrawUnhintedMaskOutline(ushort index, GlyphOutline outline)
     {
-        var drawn = _gridFitter.Value?.TryDraw(index, size, UnitsPerEm, outline) == true;
+        if (_gridFitter.Value?.TryDrawUnhinted(index, outline) != true) DrawGlyph(index, outline);
+        GC.KeepAlive(this);
+    }
+
+    internal bool TryDrawGridFittedGlyph(ushort index, float size, GlyphOutline outline, bool monochrome = false)
+    {
+        var drawn = _gridFitter.Value?.TryDraw(index, size, UnitsPerEm, outline, monochrome) == true;
         GC.KeepAlive(this); // Grid fitting can hold spans into the mapped file across GC safepoints.
         return drawn;
     }

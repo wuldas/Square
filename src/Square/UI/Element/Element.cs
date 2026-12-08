@@ -49,6 +49,8 @@ public abstract class Element : Node, IComponentLifecycle, ILayoutLifecycle, IFr
     private long _selfLayoutRevision;
     private long _subtreeLayoutRevision;
     private long _structureRevision;
+    internal long SubtreePaintRevision { get; private set; }
+    private long _lastVisuallyCleanRevision = -1;
     private LayoutDirtyKind _pendingLayoutDirtyKind = LayoutDirtyKind.Other;
     private bool _needsPaint = true;
     private bool _needsCompositeUpdate;
@@ -1706,13 +1708,16 @@ public abstract class Element : Node, IComponentLifecycle, ILayoutLifecycle, IFr
     /// </summary>
     internal void InvalidateStructureRevision()
     {
-        _structureRevision++;
-        for (var current = Parent ?? VisualParent; current != null; current = current.Parent ?? current.VisualParent)
+        for (Element? current = this; current != null; current = current.Parent ?? current.VisualParent)
+        {
             current._structureRevision++;
+            current.SubtreePaintRevision++;
+        }
     }
 
     private void MarkLayoutDirty(LayoutDirtyKind kind)
     {
+        TouchPaintRevision();
         _isLayoutDirty = true;
         EscalatePendingLayoutDirtyKind(kind);
         _needsPaint = true;
@@ -1728,6 +1733,7 @@ public abstract class Element : Node, IComponentLifecycle, ILayoutLifecycle, IFr
     /// <summary>仅标记绘制失效（Square 扩展；整控件脏）。</summary>
     public virtual void InvalidatePaint()
     {
+        TouchPaintRevision();
         _needsPaint = true;
         _paintFullDirty = true;
         _paintDirtyRects?.Clear();
@@ -1746,6 +1752,7 @@ public abstract class Element : Node, IComponentLifecycle, ILayoutLifecycle, IFr
             InvalidatePaint();
             return;
         }
+        TouchPaintRevision();
         if (_paintFullDirty)
         {
             _needsPaint = true;
@@ -1761,6 +1768,28 @@ public abstract class Element : Node, IComponentLifecycle, ILayoutLifecycle, IFr
     private void RequestRenderIfAttached()
     {
         AppWindow?.RequestRenderIfBound();
+    }
+
+    private void TouchPaintRevision()
+    {
+        for (Element? node = this; node != null; node = node.Parent ?? node.VisualParent)
+            node.SubtreePaintRevision++;
+    }
+
+    // The host checks frame demand after native input as well as after a present. Cache only a
+    // negative result: clearing a child's dirty flags must be visible immediately to that query.
+    internal bool HasVisualInvalidation()
+    {
+        if (!IsVisible || Style.IsDisplayNone) return false;
+        if (IsLayoutDirty || NeedsPaint || NeedsCompositeUpdate) return true;
+        var revision = SubtreePaintRevision;
+        if (_lastVisuallyCleanRevision == revision) return false;
+        foreach (var child in Children)
+            if (child.HasVisualInvalidation()) return true;
+        foreach (var sidecar in VisualSidecars)
+            if (sidecar.HasVisualInvalidation()) return true;
+        _lastVisuallyCleanRevision = revision;
+        return false;
     }
 
     /// <summary>是否已标记为整控件绘制脏。</summary>
@@ -1785,6 +1814,7 @@ public abstract class Element : Node, IComponentLifecycle, ILayoutLifecycle, IFr
             (Parent ?? VisualParent)?.InvalidateHitTestOrder();
         if ((invalidation & ElementInvalidation.Composite) != 0)
         {
+            TouchPaintRevision();
             _needsCompositeUpdate = true;
             RequestRenderIfAttached();
         }

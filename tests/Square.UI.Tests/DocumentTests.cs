@@ -64,15 +64,6 @@ public class DocumentTests
         return (T?)field!.GetValue(application);
     }
 
-    private static bool HasVisualInvalidation(Element element)
-    {
-        var method = typeof(DesktopApplication).GetMethod(
-            "HasVisualInvalidation",
-            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
-        Assert.NotNull(method);
-        return Assert.IsType<bool>(method!.Invoke(null, [element]));
-    }
-
     [Theory]
     [InlineData(885f, 943f, 885.3333f, 942.6667f, true)]
     [InlineData(885f, 943f, 887f, 943f, false)]
@@ -790,7 +781,7 @@ public class DocumentTests
 
         Assert.True(hidden.IsLayoutDirty);
         Assert.True(hidden.NeedsPaint);
-        Assert.False(HasVisualInvalidation(root));
+        Assert.False(root.HasVisualInvalidation());
     }
 
     [Fact]
@@ -806,7 +797,7 @@ public class DocumentTests
 
         Assert.True(hidden.IsLayoutDirty);
         Assert.True(hidden.NeedsPaint);
-        Assert.False(HasVisualInvalidation(root));
+        Assert.False(root.HasVisualInvalidation());
     }
 
     [Fact]
@@ -854,13 +845,13 @@ public class DocumentTests
             element.ClearPaintDirty();
             element.ClearCompositeDirty();
         }
-        Assert.False(HasVisualInvalidation(root));
+        Assert.False(root.HasVisualInvalidation());
 
         sidecar.Invalidate(invalidation);
 
         Assert.False(root.NeedsPaint);
         Assert.False(host.NeedsPaint);
-        Assert.True(HasVisualInvalidation(root));
+        Assert.True(root.HasVisualInvalidation());
     }
 
     [Fact]

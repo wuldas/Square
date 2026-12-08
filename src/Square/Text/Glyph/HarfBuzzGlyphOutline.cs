@@ -9,7 +9,7 @@ internal static unsafe partial class HarfBuzzGlyphOutline
     private const string Library = "libHarfBuzzSharp";
     private static readonly nint Functions = CreateFunctions();
 
-    internal static void Draw(HarfBuzzSharp.Font font, ushort glyph, GlyphOutline outline)
+    internal static void Draw(HarfBuzzSharp.Font font, ushort glyph, GlyphOutlineSink outline)
     {
         var handle = GCHandle.Alloc(outline);
         try { DrawGlyph(font.Handle, glyph, Functions, GCHandle.ToIntPtr(handle)); }
@@ -28,7 +28,7 @@ internal static unsafe partial class HarfBuzzGlyphOutline
         return functions;
     }
 
-    private static GlyphOutline GetOutline(nint data) => (GlyphOutline)GCHandle.FromIntPtr(data).Target!;
+    private static GlyphOutlineSink GetOutline(nint data) => (GlyphOutlineSink)GCHandle.FromIntPtr(data).Target!;
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
     private static void MoveTo(nint functions, nint data, nint state, float x, float y, nint user) => GetOutline(data).MoveTo(x, y);

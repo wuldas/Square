@@ -55,8 +55,12 @@ public sealed class DisplayNode
 
     // ---- 每帧屏幕空间状态（client 逻辑像素；与渲染使用同一累计矩阵链） ----
     private Rect _innerLocalBounds;
+    private Rect _popupContentBounds;
+    private long _popupBoundsRevision = -1;
     /// <summary>最近一次准备的帧戳（DisplayTree.UpdateDirty 递增；独立渲染入口用 -1 强制重新准备）。</summary>
     internal long PreparedStamp { get; private set; } = long.MinValue;
+    internal long PreparedPaintRevision { get; set; } = -1;
+    internal bool ContainsIndependentLayer { get; set; }
     /// <summary>最近一次准备时父级传入的累计矩阵（局部 → client 屏幕）。</summary>
     internal Matrix3x2 PreparedMatrix { get; private set; }
     /// <summary>本节点局部坐标 → client 屏幕空间的累计矩阵（含自身 transform 与祖先 scroll/transform）。</summary>
@@ -152,11 +156,7 @@ public sealed class DisplayNode
         if (wrapsTransform) ctx.PushTransform(CompositeTransform);
 
         if (paintsNode)
-        {
-            ExecuteCommands(ctx, _beforeContentCommands);
-            ExecuteCommands(ctx, Commands);
-            ExecuteCommands(ctx, _afterContentCommands);
-        }
+            RenderOwnContent(ctx);
 
         // Popup children are replayed separately in the top-level popup layer.
         if (Children.Count != 0 && Element is not IPopupElement)
@@ -164,6 +164,67 @@ public sealed class DisplayNode
         if (paintsNode) ExecuteCommands(ctx, _afterChildrenCommands);
         if (wrapsTransform) ctx.PopTransform();
         if (wrapsOpacity) ctx.PopLayer();
+    }
+
+    private void RenderOwnContent(IRenderContext ctx)
+    {
+        ExecuteCommands(ctx, _beforeContentCommands);
+        ExecuteCommands(ctx, Commands);
+        ExecuteCommands(ctx, _afterContentCommands);
+    }
+
+    // Popup.PaintPopup owns the anchor translation and root clip. Its content uses document
+    // children in z order, with scroll offsets, and nested popups paint in their own layers.
+    internal void RenderPopupChildren(IRenderContext ctx, Rect clip)
+    {
+        foreach (var child in Children)
+        {
+            if (child.Element is not { } element || element is IPopupElement || element.Parent != Element ||
+                !child.GetPopupContentBounds().IntersectsWith(clip)) continue;
+            if (!element.IsVisible || !element.IsCssDisplayed()) continue;
+            var paints = !element.IsCssVisibilityHidden() && child.VisualBounds.IntersectsWith(clip);
+            if (paints) child.RenderOwnContent(ctx);
+            if (child.Children.Count > 0)
+            {
+                var childClips = element.PushChildClip(ctx);
+                var visible = childClips == 0 ? clip : Rect.Intersect(clip, element.GetOverflowClipRect());
+                if (child.MapsChildScrollOffset)
+                {
+                    var offset = child.ChildScrollOffset;
+                    ctx.PushTransform(Matrix3x2.CreateTranslation(-offset.X, -offset.Y));
+                    visible = visible.Offset(offset.X, offset.Y);
+                }
+                if (!visible.IsEmpty) child.RenderPopupChildren(ctx, visible);
+                if (child.MapsChildScrollOffset) ctx.PopTransform();
+                for (var i = 0; i < childClips; i++) ctx.PopClip();
+            }
+            if (paints) ExecuteCommands(ctx, child._afterChildrenCommands);
+        }
+    }
+
+    private Rect GetPopupContentBounds()
+    {
+        var element = Element!;
+        var revision = element.SubtreePaintRevision;
+        if (_popupBoundsRevision == revision) return _popupContentBounds;
+        var bounds = VisualBounds;
+        if (Children.Count != 0 && element.ClipsOverflow())
+        {
+            // All child ink is confined to the viewport, regardless of the scroll position.
+            bounds = Union(bounds, element.GetOverflowClipRect());
+        }
+        else
+        {
+            foreach (var child in Children)
+            {
+                if (child.Element is IPopupElement || child.Element?.Parent != element) continue;
+                var nested = child.GetPopupContentBounds();
+                if (MapsChildScrollOffset) nested = Translate(nested, -ChildScrollOffset.X, -ChildScrollOffset.Y);
+                bounds = Union(bounds, nested);
+            }
+        }
+        _popupBoundsRevision = revision;
+        return _popupContentBounds = bounds;
     }
 
     private void RenderChildren(IRenderContext ctx, Rect? screenClip, IReadOnlySet<DisplayNode>? excludedRoots)
@@ -452,9 +513,7 @@ public sealed class DisplayNode
             }
         }
         _innerLocalBounds = bounds;
-        ScreenTransform = HasCompositeTransform ? CompositeTransform * parentMatrix : parentMatrix;
-        ScreenOwnBounds = DrawCommandBounds.TransformBounds(own, ScreenTransform);
-        ScreenSubtreeBounds = DrawCommandBounds.TransformBounds(bounds, ScreenTransform);
+        ProjectScreenBounds(parentMatrix);
         // PushLayer 会再应用当前祖先矩阵：这里仅包含节点自身 transform，
         // 不可传屏幕空间 AABB，否则父级平移/滚动/旋转会被应用两次。
         LayerBounds = HasCompositeTransform
@@ -471,6 +530,24 @@ public sealed class DisplayNode
                 // 弹出层内容由顶层 PaintPopup 在本层之外重绘。
             }
         }
+    }
+
+    private void ProjectScreenBounds(in Matrix3x2 parentMatrix)
+    {
+        ScreenTransform = HasCompositeTransform ? CompositeTransform * parentMatrix : parentMatrix;
+        ScreenOwnBounds = DrawCommandBounds.TransformBounds(VisualBounds.IsEmpty ? Bounds : VisualBounds, ScreenTransform);
+        ScreenSubtreeBounds = DrawCommandBounds.TransformBounds(_innerLocalBounds, ScreenTransform);
+    }
+
+    // Layout and local paint bounds are retained while the viewport moves. Only visible descendants
+    // need new screen-space coordinates; a culled root still gets its current bounds for RenderPrepared.
+    internal void PrepareScrolledSubtree(in Matrix3x2 parentMatrix, Rect viewport, long stamp)
+    {
+        ProjectScreenBounds(parentMatrix);
+        MarkPrepared(stamp, parentMatrix);
+        if (Children.Count == 0 || !ScreenSubtreeBounds.IntersectsWith(viewport)) return;
+        var childMatrix = ComputeChildMatrix(parentMatrix);
+        foreach (var child in Children) child.PrepareScrolledSubtree(childMatrix, viewport, stamp);
     }
 
     internal void ResetPreparedState(in Matrix3x2 parentMatrix)

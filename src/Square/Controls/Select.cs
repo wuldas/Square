@@ -2,6 +2,7 @@ using System.Numerics;
 using Square.Events;
 using Square.Graphics;
 using Square.Rendering.Paint;
+using Square.Rendering.Tree;
 using Square.UI;
 using Square.UI.Scrolling;
 
@@ -470,6 +471,7 @@ public enum PopupAlignment { Start, Center, End }
 public class Popup : View, IPopupElement
 {
     private bool _isOpen;
+    private (DisplayNode Node, Rect? ScreenClip)? _retainedContent;
 
     /// <summary>初始化 <see cref="Popup"/> 的新实例。</summary>
     public Popup()
@@ -566,6 +568,14 @@ public class Popup : View, IPopupElement
         // Popup content is replayed by PaintPopup in the top-level popup layer.
     }
 
+    internal void PaintRetainedPopup(IRenderContext context, DisplayNode node, Rect? screenClip)
+    {
+        var previous = _retainedContent;
+        _retainedContent = (node, screenClip);
+        try { PaintPopup(context); }
+        finally { _retainedContent = previous; }
+    }
+
     /// <inheritdoc/>
     public virtual void PaintPopup(IRenderContext context)
     {
@@ -587,8 +597,17 @@ public class Popup : View, IPopupElement
         var scrolls = MapsScrollOffsetForChildren();
         if (scrolls)
             context.PushTransform(Matrix3x2.CreateTranslation(-ScrollLeft, -ScrollTop));
-        foreach (var child in Children.OrderBy(child => child.ZIndex))
-            PaintPopupSubtree(context, child);
+        if (_retainedContent is { } retained)
+        {
+            var clip = retained.ScreenClip is { } damage
+                ? Rect.Intersect(Geometry, damage.Offset(-translation.X, -translation.Y)) : Geometry;
+            if (scrolls) clip = clip.Offset(ScrollLeft, ScrollTop);
+            if (!clip.IsEmpty) retained.Node.RenderPopupChildren(context, clip);
+        }
+        else
+        {
+            foreach (var child in Children.OrderBy(child => child.ZIndex)) PaintPopupSubtree(context, child);
+        }
         if (scrolls)
             context.PopTransform();
         for (var i = 0; i < childClips; i++) context.PopClip();

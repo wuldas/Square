@@ -64,6 +64,45 @@ public sealed class TrueTypeGridFitterTests
     }
 
     [Fact]
+    public void UnhintedMaskUsesDesignContoursAndMetricsWhenTheGlyphHasNoProgram()
+    {
+        var reader = CreateFitter([], gridFit: false);
+        var outline = new GlyphOutline(0.01f, 0.25f);
+        Assert.True(reader.TryDrawUnhinted(0, outline));
+        Assert.Equal(300, reader.GetAdvance(0));
+        var raw = Assert.IsType<RasterizedGlyph>(GlyphScanConverter.Rasterize(outline.Edges, 3));
+        Assert.Equal((0, -4, 3, 3), (raw.OffsetX, raw.OffsetY, raw.Width, raw.Height));
+        Assert.Contains((byte)255, raw.Coverage);
+    }
+
+    [Fact]
+    public void NaturalRasterizationReceivesTheFinalPointIn26Dot6Precision()
+    {
+        // The top at 326 design units scales to just under 3.5 px and lands on that row center.
+        var fitter = CreateFitter([0x00], gridFit: true);
+        var outline = new GlyphOutline(1, 0);
+        Assert.True(fitter.TryDraw(0, 10.73f, 1000, outline));
+        Assert.Equal(-3.5f, outline.Edges.Min(edge => edge.Top.Y));
+        var mask = Assert.IsType<RasterizedGlyph>(GlyphScanConverter.Rasterize(outline, 3));
+        Assert.Equal(-4, mask.OffsetY);
+        Assert.Equal(255, mask.Coverage[0]);
+    }
+
+    [Fact]
+    public void MonochromeAndGrayscaleUseSeparateHintProgramsAtTheSameSize()
+    {
+        // The font sets point 0 to y=2 for ClearType, y=1 for monochrome.
+        byte[] byMode = [0x00, 0xb0, 0, 0xb0, 64, 0x88, 0x58, 0xb0, 128, 0x1b, 0xb0, 64, 0x59, 0x48, 0x30];
+        var fitter = CreateFitter(byMode, gridFit: true);
+        foreach (var monochrome in new[] { false, true, false })
+        {
+            var outline = new GlyphOutline(1, 0);
+            Assert.True(fitter.TryDraw(0, 10, 1000, outline, monochrome));
+            Assert.Equal(monochrome ? -3 : -4, GlyphScanConverter.GetPixelBounds(outline.Edges)!.Value.Y);
+        }
+    }
+
+    [Fact]
     public void OpposingStrokeEdgesMovedOntoTheSameRowUseTheOriginalOutline()
     {
         // SCFS places both sides of an originally two-pixel horizontal stroke at y=1.
@@ -90,6 +129,23 @@ public sealed class TrueTypeGridFitterTests
         Assert.Equal((2, 6, -7), (mask.Width, mask.Height, mask.OffsetY));
         Assert.Equal(new byte[] { 255, 255, 0, 0, 255, 255 },
             Enumerable.Range(0, mask.Height).Select(y => mask.Coverage[y * mask.Stride]));
+    }
+
+    [Fact]
+    public void FittedContoursCanShareAnEdgeWithoutRollingBackTheGlyphProgram()
+    {
+        // Move the upper edge of the first rectangle and the lower edge of its neighbor to y=4.
+        // Both rectangles still have ink. The child's original two-row gap must stay closed.
+        byte[] join = [0x00, 0xb9, 0, 2, 1, 0, 0x48, 0xb9, 0, 3, 1, 0, 0x48,
+            0xb9, 0, 4, 1, 0, 0x48, 0xb9, 0, 5, 1, 0, 0x48];
+        byte[] composite = [0xff, 0xff, 0, 0, 0, 126, 0, 200, 2, 214,
+            0, 0x22, 0, 0, 0, 0, 0x01, 0x03, 0, 0, 0, 0, 1, 144, 0, (byte)join.Length, .. join];
+        var fitter = CreateFitter([0x00, 0xb0, 0, 0x2f, 0x30], gridFit: true, composite);
+        var outline = new GlyphOutline(1, 0);
+        Assert.True(fitter.TryDraw(1, 10, 1000, outline));
+        var mask = Assert.IsType<RasterizedGlyph>(GlyphScanConverter.Rasterize(outline, 3));
+        Assert.Equal((2, 6, -7), (mask.Width, mask.Height, mask.OffsetY));
+        for (var y = 0; y < mask.Height; y++) Assert.All(mask.Coverage.AsSpan(y * mask.Stride, 2).ToArray(), p => Assert.Equal(255, p));
     }
 
     [Fact]

@@ -37,6 +37,16 @@ public sealed class TrueTypeInstructionTests
         Assert.Equal(3f, points[1].Point.Y);
     }
 
+    [Theory]
+    [InlineData(317.625f, 93.375f, 1f)]
+    [InlineData(-46.875f, -78.375f, -1f)]
+    public void ReferenceShiftKeepsTheFoldOnTheCorrectSideOfTheHalfPixel(float reference, float fold, float expected)
+    {
+        // MDAP rounds the reference, SHP follows its displacement, then MDAP fits the fold.
+        var points = Fit([reference / 64, fold / 64], [0x00, 0xb0, 0, 0x2f, 0xb0, 1, 0x33, 0xb0, 1, 0x2f]);
+        Assert.Equal(expected, points[1].Point.Y);
+    }
+
     [Fact]
     public void AHorizontalTouchDoesNotPreventVerticalInterpolation()
     {

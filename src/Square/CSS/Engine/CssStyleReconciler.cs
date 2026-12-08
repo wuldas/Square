@@ -356,6 +356,7 @@ public static class CssStyleReconciler
     /// <summary>Advances animations owned by CSS scopes in the supplied element tree.</summary>
     public static bool TickAnimations(Element root, float deltaSeconds)
     {
+        if (!HasRunningAnimationsForTree(root)) return false;
         StyleScope[] scopes;
         lock (Gate)
             scopes = Scopes.Where(scope => ReferenceEquals(FindTreeRoot(scope.Root), root)).ToArray();

@@ -25,6 +25,11 @@ internal sealed class ShapedParagraph<TFace> : ITextLayoutSnapshot where TFace :
     // SkiaSharp 4.150.1, SKShaper.cs:26-29, 74-95. Convert the 512-unit OpenType positions to y-down CSS pixels.
     internal const int ShapingScale = 512;
     private static readonly Feature[] DisableLigatures = [Feature.Parse("liga=0")];
+    // Blend2D 0.21.2 fonttagdatainfo.cpp defaults for its latn / DFLT lookup plan.
+    private static readonly Feature[] BlendFeatures = Array.ConvertAll(
+        "calt clig cpsp kern liga opbd rvrn ccmp=0 locl=0 mark=0 mkmk=0 rlig=0 curs=0 rclt=0".Split(' '), Feature.Parse);
+    private static readonly Feature[] SpacedBlendFeatures = [.. BlendFeatures, Feature.Parse("liga=0")];
+    private static readonly Language DefaultOpenTypeLanguage = new("und");
     private readonly float[] _lineOrigins;
 
     private ShapedParagraph(Size size, Rect inkBounds, TextLayoutLine[] lines, float[] lineOrigins,
@@ -45,7 +50,11 @@ internal sealed class ShapedParagraph<TFace> : ITextLayoutSnapshot where TFace :
         return MathF.Round((originY + baseline) * dpiScale) / dpiScale - baseline;
     }
 
-    internal static ShapedParagraph<TFace>? Shape(TextLayout layout, IShapingFontSource<TFace> provider, FontMetrics metrics)
+    internal static ShapedParagraph<TFace>? Shape(TextLayout layout, IShapingFontSource<TFace> provider, FontMetrics metrics) =>
+        Shape(layout, provider, metrics, blendText: false);
+
+    internal static ShapedParagraph<TFace>? Shape(TextLayout layout, IShapingFontSource<TFace> provider, FontMetrics metrics,
+        bool blendText)
     {
         var tokens = TextWrapping.CreateTokens(layout.Text, layout.WrappingOptions, static (_, _) => 0);
         var clusters = new List<Cluster>(tokens.Count);
@@ -54,7 +63,7 @@ internal sealed class ShapedParagraph<TFace> : ITextLayoutSnapshot where TFace :
         {
             var end = start;
             while (end < tokens.Count && !tokens[end].ForceBreak) end++;
-            if (end > start && !ShapeParagraph(layout, provider, tokens, start, end, clusters)) return null;
+            if (end > start && !ShapeParagraph(layout, provider, tokens, start, end, clusters, blendText)) return null;
             if (end == tokens.Count) break;
             clusters.Add(new Cluster(tokens[end], null, 0, 0, 0, BidiDirection.Ltr));
             paragraphCount++;
@@ -94,7 +103,7 @@ internal sealed class ShapedParagraph<TFace> : ITextLayoutSnapshot where TFace :
     }
 
     private static bool ShapeParagraph(TextLayout layout, IShapingFontSource<TFace> provider,
-        IReadOnlyList<TextWrapToken> tokens, int start, int end, List<Cluster> clusters)
+        IReadOnlyList<TextWrapToken> tokens, int start, int end, List<Cluster> clusters, bool blendText)
     {
         var builder = new StringBuilder(end - start);
         var source = new List<TextWrapToken>(end - start);
@@ -145,16 +154,36 @@ internal sealed class ShapedParagraph<TFace> : ITextLayoutSnapshot where TFace :
 
         bool EmitRun(int limit)
         {
-            var shaper = provider.GetShaper(face!);
-            if (shaper == null) return false;
             var order = runAt[runStart];
             var direction = bidi.VisualRuns[order].Direction;
+            var blendPlan = blendText && direction == BidiDirection.Ltr && UsesBlendPlan(script) &&
+                !provider.HasColorGlyphs(face!) && !ContainsJoinerOrVariant(text.AsSpan(runStart, limit - runStart));
+            if (blendPlan && face is Glyph.FontEntry entry && entry.AcquireFontInfo() is { } info &&
+                info.BlendLayout.Value.TryShape(info, text.AsSpan(runStart, limit - runStart), runStart,
+                    layout.LetterSpacing > 0, out var ids, out var advances))
+            {
+                ReadGlyphClusters(ids, advances, provider, face, graphemeAt, source, limit, order, direction,
+                    layout, clusters, Math.Max(1, layout.Font.Size) / info.UnitsPerEm);
+                return true;
+            }
+            var shaper = provider.GetShaper(face!);
+            if (shaper == null) return false;
             using var buffer = new Buffer();
             buffer.AddUtf16(text, runStart, limit - runStart);
             buffer.Direction = direction == BidiDirection.Rtl ? Direction.RightToLeft : Direction.LeftToRight;
             buffer.GuessSegmentProperties();
-            shaper.Shape(buffer, layout.LetterSpacing > 0 ? DisableLigatures : []);
-            ReadGlyphClusters(buffer, provider, face!, graphemeAt, source, limit, order, direction, layout, clusters);
+            Feature[] features = layout.LetterSpacing > 0 ? DisableLigatures : [];
+            if (blendPlan)
+            {
+                buffer.Script = Script.Latin;
+                buffer.Language = DefaultOpenTypeLanguage;
+                features = layout.LetterSpacing > 0 ? SpacedBlendFeatures : BlendFeatures;
+            }
+            shaper.Shape(buffer, features);
+            var units = ShapingScale;
+            if (blendText) shaper.GetScale(out units, out _);
+            ReadGlyphClusters(buffer.GetGlyphInfoSpan(), buffer.GetGlyphPositionSpan(), provider, face!, graphemeAt, source, limit, order, direction, layout, clusters,
+                Math.Max(1, layout.Font.Size) / units);
             return true;
         }
     }
@@ -162,14 +191,23 @@ internal sealed class ShapedParagraph<TFace> : ITextLayoutSnapshot where TFace :
     private static bool IsSpecificScript(Script script) =>
         !script.Equals(Script.Common) && !script.Equals(Script.Inherited) && !script.Equals(Script.Unknown);
 
-    private static void ReadGlyphClusters(Buffer buffer, IShapingFontSource<TFace> provider, TFace face, int[] graphemeAt,
-        List<TextWrapToken> source, int runEnd, int visualOrder, BidiDirection direction, TextLayout layout,
-        List<Cluster> clusters)
+    private static bool UsesBlendPlan(Script script) => script.Equals(Script.Common) || script.Equals(Script.Latin) ||
+        script.Equals(Script.Greek) || script.Equals(Script.Cyrillic) || script.Equals(Script.Han) ||
+        script.Equals(Script.Hiragana) || script.Equals(Script.Katakana);
+
+    private static bool ContainsJoinerOrVariant(ReadOnlySpan<char> text)
     {
-        var infos = buffer.GetGlyphInfoSpan();
-        var positions = buffer.GetGlyphPositionSpan();
+        foreach (var rune in text.EnumerateRunes())
+            if (rune.Value is 0x200c or 0x200d or >= 0xfe00 and <= 0xfe0f or >= 0xe0100 and <= 0xe01ef) return true;
+        return false;
+    }
+
+    private static void ReadGlyphClusters(ReadOnlySpan<GlyphInfo> infos, ReadOnlySpan<GlyphPosition> positions,
+        IShapingFontSource<TFace> provider, TFace face, int[] graphemeAt,
+        List<TextWrapToken> source, int runEnd, int visualOrder, BidiDirection direction, TextLayout layout,
+        List<Cluster> clusters, float scale)
+    {
         var run = new GlyphRun(face, provider.HasColorGlyphs(face), new ushort[infos.Length], new Point[infos.Length], new Rect[infos.Length]);
-        var scale = Math.Max(1, layout.Font.Size) / ShapingScale;
         var firstCluster = clusters.Count;
         var previousStart = runEnd;
         for (var i = 0; i < infos.Length;)

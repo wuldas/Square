@@ -19,7 +19,7 @@ public sealed class CssAnimationManager
     }
 
     /// <summary>获取是否存在仍在运行的动画。</summary>
-    public bool HasRunningAnimations => _timelines.Any(timeline => !timeline.IsComplete);
+    public bool HasRunningAnimations => _timelines.Count != 0 && _timelines.Any(timeline => !timeline.IsComplete);
 
     /// <summary>附加到指定根元素，收集并启动其动画时间线。</summary>
     /// <param name="root">根元素。</param>

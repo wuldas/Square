@@ -104,6 +104,7 @@ M2 与架构重建完成后，以下能力作为增量落地，未归入既有 M
 - **PNG 编码与 BMP 解码**：`Square.Graphics.Codecs` 命名空间下，`BitmapPngEncoder` 将 `Bitmap` 编码为 8 位 RGBA PNG（zlib 压缩），`BmpPngConverter` 提供非压缩 24/32 位 BMP 加载与 BMP→PNG 转换，纯 C# 无外部依赖。
 - **SVG 资源与模板 SVG DOM**：`Square.Graphics.Svg.SvgImage` 可从文件、流或字符串加载静态 SVG；SQX/SQV 可直接声明 `svg/g/path/rect/circle/ellipse/line/polyline/polygon`。每个根 `SVGSVGElement` 持有 `SVGDocument : XMLDocument`，内部 SVG 节点由该文档管理并通过现有矢量绘制命令渲染，支持 NativeAOT。
 - **`Square.Images` 图片文档、控件加载与动画模块**：独立 packable 项目依赖核心 `Square.Graphics.Bitmap`，通过统一 `ImageDecoder.Decode(...) -> ImageDocument` 自动探测格式。已支持纯 C# PNG/APNG、基线 JPEG、BMP、GIF 多帧合成、ICO/CUR 全变体、Classic TIFF 多页面，以及 VP8L/VP8/ALPH 静态与动画 WebP；TIFF 支持未压缩/LZW/Deflate/Adobe Deflate/PackBits Strip 和 8 位 Predictor 2；WebP 支持 VP8X EXIF Orientation、ICCP/ALPH/EXIF/XMP flag/chunk 一致性、阶段顺序与累计元数据限制；VP8 关键帧支持分割、多 token partition、全部帧内预测、残差、量化与 loop filter；ALPH 支持 raw/VP8L 压缩、四种 filter 与 straight-alpha RGB 保留；动画支持 VP8L、VP8、ALPH+VP8 混合帧、局部矩形、alpha-over/no-blend、dispose-to-background 和单帧 loop metadata；GIF、APNG 和 WebP 覆盖帧时长、循环、透明、帧矩形、blend 与 disposal，ICO/CUR 暴露主变体、源位深与热点，JPEG/TIFF/WebP 支持 Exif/IFD Orientation。`<Image source="...">` 已通过核心加载器注册表异步加载本地文件、显式程序集嵌入资源与 HTTP/HTTPS，支持有界读取、取消、错误和动画可见性暂停；动画复用稳定 `Bitmap` 表面，Software Renderer 直接读取新像素，Vulkan 依据 `ContentVersion` 覆盖既有 atlas 区域。测试包含提交到仓库的 GIF/APNG、VP8L/VP8/ALPH 动画 WebP、静态 VP8 lossy 和透明 VP8+ALPH 文件、SHA-256 清单与 raw BGRA golden，并覆盖 Source 快速切换、取消、卸载、迟到结果释放以及 HTTP/嵌入资源加载。`Square.Images` 已通过本地 NuGet 包消费和 Windows x64 NativeAOT 原生发布/执行验证。后续增量包括 TIFF Tile 与更多颜色空间，以及完整 Exif/GPS/缩略图。
+- 固定尺寸缩略图控件可在滚出视口时暂停 `Source` 加载并释放解码帧，滚回视口时在原控件上恢复加载，只重绘封面。
 - **Image CSS `object-fit`**：支持 `fill`、`contain`、`cover`、`none`、`scale-down`，统一适用于位图、Source 动画帧和矢量图；按内容盒居中绘制并裁剪，样式切换仅影响绘制。同步支持 CSS 声明验证、全局关键字和 SQX/SQV 属性与值补全；`object-position` 尚待实现。
 - **TreeItem 组合行头与独立三态复选框**：TreeItem 支持任意 Element Header 和 header 具名插槽，保留子项层级、折叠及导航，VirtualTree 支持固定行高的组合行头与裁剪；新增 TriStateCheckBox，以 bool? IsChecked 表达未选、已选和半选，接通点击/Space、CSS `:indeterminate`、模板标签及 nullable v-model，原 CheckBox 保持二态 API。
 - **模板与文本兼容性修复**：SQV 条件链允许分支间的 ASCII 缩进空白与注释，注释词法跳过正确维护位置；静态与动态字符串 class 合并并在动态更新时保留静态部分；内建 `loaded` 事件接通元素加载生命周期；模板和文字排版保留全角空格、NBSP 等 Unicode 排版空格。
@@ -156,6 +157,8 @@ M2 与架构重建已完成，`.sqv` 前端、扩展模块、截图、PNG、文�
 
 [~] Linux / X11 平台宿主：窗口、消息循环、鼠标/键盘/滚轮、剪贴板（CLIPBOARD + PRIMARY 中键粘贴）、XIM/XIC 文本输入、Software Renderer 通过 `XPutImage` 上屏、原生 Vulkan surface/swapchain/present、构建层 `PLATFORM_X11` 裁剪与交叉发布、Xft/物理 DPI fallback、可选 XRandR 刷新率调度 ✓ / 完整 IME preedit 与候选窗定位、多显示器动态 DPI 待完善
 [~] 跨平台字形栅格化已统一使用 HarfBuzz 和 C# 灰度覆盖率。静态 TrueType 支持 C# 网格拟合，可变 TrueType 和 CFF 使用原始轮廓。字体回退按脚本（CJK/日/韩）映射到 Noto/Source Han，Fontconfig 集成待实现。
+[x] Software 的 Blend2D 文本模式支持按设备字号选择单色字形或灰度抗锯齿。[文字绘制](Text.md)
+[x] 软件后端可用 C# 实现的 Skia 风格灰度掩码和 A8 合成绘制 Blend2D 排好的小字号字形。[文字绘制](Text.md)
 [~] macOS 平台宿主：AppKit 窗口、主线程事件泵、鼠标/键盘/滚轮、Software Renderer 上屏、动态尺寸/Retina scale、窗口状态、Unicode 剪贴板与基于 `NSTextView` 的 IME composition/candidate rect 已落地 ✓ / 真实 macOS 交互回归和多显示器动态 DPI 持续验收待完成
 [~] 高 DPI / 高刷新率打磨：X11 逻辑/物理坐标和 fractional DPI、刷新率 deadline 调度 ✓ / per-monitor DPI、呈现反馈与热插拔验收待完善
 

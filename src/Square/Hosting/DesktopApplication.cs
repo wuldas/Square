@@ -611,7 +611,7 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
         (Volatile.Read(ref _renderRequested) || Dispatcher.HasWork || _pendingRendererCaptures.Count > 0 ||
          _document.Context.Reconciler.HasWork || CssStyleReconciler.HasWorkForTree(_root) ||
          CssStyleReconciler.HasRunningAnimationsForTree(_root) ||
-         _scheduledFrames.Count > 0 || HasVisualInvalidation(_root));
+         _scheduledFrames.Count > 0 || _root.HasVisualInvalidation());
     internal ITextEditor? FocusedTextEditor
     {
         get
@@ -918,8 +918,9 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
                 return image;
         }
 
-        using var textLayoutScope = TextLayoutProviderContext.Push(Square.Text.OpenTypeTextLayoutProvider.Shared);
-        using var capture = new RenderBackendFactory().CreateContext(new RenderContextCreateInfo
+        var factory = new RenderBackendFactory();
+        using var textLayoutScope = TextLayoutProviderContext.Push(factory.TextLayoutProvider);
+        using var capture = factory.CreateContext(new RenderContextCreateInfo
         {
             CanvasSize = _host!.ClientSize,
             DpiScale = _host.DpiScale
@@ -1338,11 +1339,12 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
             if (fixedShell) _root.ClearLayoutDirty();
 
         }
-        if (_displayTree.NeedsSynchronization(_root))
+        var synchronize = _displayTree.NeedsSynchronization(_root);
+        if (synchronize)
         {
             _displayTree.Synchronize(_root);
         }
-        _displayTree.UpdateDirty();
+        _displayTree.UpdateDirty(layoutUnchanged: !layoutDirty && !synchronize);
         _nativeViews.Synchronize(_host.DpiScale);
 
         var overlayFullFrame = _inspectorOverlayDirty || _inspectorHighlightDebugId.HasValue ||
@@ -3382,17 +3384,6 @@ public sealed partial class DesktopApplication : Application, IAppWindowRuntime
     private bool HasVisualWork()
     {
         RunUpdatePass();
-        return _renderRequested || _pendingRendererCaptures.Count > 0 || HasVisualInvalidation(_root);
-    }
-
-    private static bool HasVisualInvalidation(Element element)
-    {
-        if (!element.IsVisible || element.Style.IsDisplayNone) return false;
-        if (element.IsLayoutDirty || element.NeedsPaint || element.NeedsCompositeUpdate) return true;
-        foreach (var child in element.Children)
-            if (HasVisualInvalidation(child)) return true;
-        foreach (var sidecar in element.VisualSidecars)
-            if (HasVisualInvalidation(sidecar)) return true;
-        return false;
+        return _renderRequested || _pendingRendererCaptures.Count > 0 || _root.HasVisualInvalidation();
     }
 }

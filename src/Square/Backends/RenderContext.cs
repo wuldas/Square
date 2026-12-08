@@ -43,6 +43,9 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
     private float _currentOpacity = 1f;
     private readonly SystemGlyphRasterizer _glyphRasterizer = SystemGlyphRasterizer.Shared;
     private readonly SoftwareCoverageCache _coverageCache = new();
+    private readonly BlendGlyphRasterizer? _blendText;
+    private readonly float _aliasedTextMaxDevicePixels;
+    private readonly float _skiaTextMaxDevicePixels;
     private SoftwareCoverageBuilder? _coverageRecorder;
 
     public Size CanvasSize => _canvasSize;
@@ -74,10 +77,14 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
     {
     }
 
-    internal RenderContext(ISoftwareRenderSurface surface, Size canvasSize, float dpiScale)
+    internal RenderContext(ISoftwareRenderSurface surface, Size canvasSize, float dpiScale, bool blendText = false,
+        float aliasedTextMaxDevicePixels = 0, float skiaTextMaxDevicePixels = 0)
     {
         ArgumentNullException.ThrowIfNull(surface);
         _surface = surface;
+        _blendText = blendText ? new BlendGlyphRasterizer() : null;
+        _aliasedTextMaxDevicePixels = aliasedTextMaxDevicePixels;
+        _skiaTextMaxDevicePixels = skiaTextMaxDevicePixels;
         _bitmapWidth = surface.Width;
         _bitmapHeight = surface.Height;
         _bitmapStride = surface.Stride;
@@ -152,7 +159,8 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
             default:
                 throw new NotSupportedException($"Software rendering does not support geometry clip type '{geometry.GetType().Name}'.");
         }
-        PushClipRegion(bounds, contains, isRect: false, polygonScanline, inverse);
+        var convex = geometry is (RoundedRectGeometry or EllipseGeometry) && inverse.M12 == 0 && inverse.M21 == 0;
+        PushClipRegion(bounds, contains, isRect: false, polygonScanline, inverse, convex);
         UpdateClipCache();
     }
     public void PopClip() { if (_clipStack.Count > 0) _clipStack.Pop(); UpdateClipCache(); }
@@ -708,17 +716,29 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
     {
         if (brush is not SolidColorBrush sc) return;
         if (string.IsNullOrEmpty(text.Text)) return;
+        using var scope = _blendText != null && TextLayoutProviderContext.Current != OpenTypeTextLayoutProvider.Blend2D
+            ? TextLayoutProviderContext.Push(OpenTypeTextLayoutProvider.Blend2D) : null;
+        var fontSize = Math.Max(1, text.Font.Size);
+        var scale = Math.Max(GetTransformScaleX(), GetTransformScaleY());
+        var managedSkia = _blendText != null && fontSize * scale <= _skiaTextMaxDevicePixels;
         if (OpenTypeTextLayoutProvider.GetParagraph(text) is { } paragraph)
         {
+            if (_blendText != null && !managedSkia)
+            {
+                DrawBlendText(paragraph, origin, fontSize, sc.Color, _blendText, scale);
+                foreach (var rect in text.GetDecorationRects(origin)) FillRect(rect, brush);
+                return;
+            }
             if (!Matrix3x2.Invert(_currentTransform, out var inverse)) return;
-            var y = paragraph.SnapOriginY(origin.Y, _dpiScale);
-            var scale = Math.Max(GetTransformScaleX(), GetTransformScaleY());
+            // Blend2D supplies the baseline and each glyph origin. Quantize only the final mask position.
+            var y = managedSkia ? origin.Y : paragraph.SnapOriginY(origin.Y, _dpiScale);
             // Extreme zoom can be sampled from the normal DPI mask without allocating a viewport-sized glyph.
             var rasterScale = text.Font.Size * scale <= 2048 ? scale : _dpiScale;
             var direct = _currentTransform.M12 == 0 && _currentTransform.M21 == 0 &&
                 _currentTransform.M11 == rasterScale && _currentTransform.M22 == rasterScale;
-            var size = Math.Max(1, text.Font.Size) * rasterScale;
+            var size = fontSize * rasterScale;
             var gammaBucket = GlyphMaskGamma.GetBucket(brush);
+            SkiaMaskColor? skiaInk = managedSkia ? new SkiaMaskColor(sc.Color, ApplyOpacity(sc.Color.A)) : null;
             foreach (var positioned in paragraph.Glyphs)
             {
                 var pen = new Point(origin.X + positioned.Origin.X, y + positioned.Origin.Y);
@@ -726,17 +746,64 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
                 var pixel = direct ? OpenTypeTextLayoutProvider.GetMaskPosition(TransformPoint(pen), out subpixelX) : default;
                 var glyph = OpenTypeTextLayoutProvider.Shared.Rasterize(positioned.Face, positioned.Index, size, subpixelX, gammaBucket);
                 if (glyph is not { Width: > 0, Height: > 0 }) continue;
-                if (direct) DrawSubpixelGlyph(glyph, pixel.X + glyph.OffsetX, (int)pixel.Y + glyph.OffsetY, sc.Color);
-                else DrawTransformedGlyph(glyph, pen, rasterScale, inverse, sc.Color);
+                if (direct) DrawSubpixelGlyph(glyph, pixel.X + glyph.OffsetX, (int)pixel.Y + glyph.OffsetY, sc.Color, skiaInk: skiaInk);
+                else DrawTransformedGlyph(glyph, pen, rasterScale, inverse, sc.Color, skiaInk: skiaInk);
             }
             foreach (var rect in text.GetDecorationRects(origin)) FillRect(rect, brush);
             return;
         }
-        RenderText(text, TransformPoint(origin), sc.Color);
+        RenderText(text, TransformPoint(origin), sc.Color, managedSkia);
         RenderTextDecorations(text, TransformPoint(origin), sc.Color);
     }
 
-    private void DrawTransformedGlyph(RasterizedGlyph glyph, Point pen, float scale, Matrix3x2 inverse, Color color)
+    private void DrawBlendText(ShapedParagraph<FontEntry> paragraph, Point origin, float size, Color color,
+        BlendGlyphRasterizer rasterizer, float scale)
+    {
+        var clip = ClipRect(new Rect(0, 0, _bitmapWidth, _bitmapHeight));
+        if (clip.IsEmpty || color.A == 0 || !Matrix3x2.Invert(_currentTransform, out var inverse)) return;
+        var aliased = size * scale <= _aliasedTextMaxDevicePixels;
+        var ppem = aliased ? Math.Max(1, (int)MathF.Floor(size * scale + 0.5f)) : 0;
+        // Blend2D adds all outlines of a face run to one nonzero fill, including overlapping marks.
+        FontEntry? previous = null;
+        rasterizer.Begin(clip);
+        foreach (var glyph in paragraph.Glyphs)
+        {
+            if (previous != null && previous != glyph.Face)
+            {
+                rasterizer.Fill(PaintRow, aliased);
+                rasterizer.Begin(clip);
+            }
+            previous = glyph.Face;
+            var pen = new Point(origin.X + glyph.Origin.X, origin.Y + glyph.Origin.Y);
+            if (aliased && rasterizer.AddMonochromeGlyph(glyph.Face, glyph.Index, ppem, pen, _currentTransform, scale)) continue;
+            var face = glyph.Face.AcquireFontInfo()!;
+            var bounds = face.GetBounds(glyph.Index, size).Offset(pen.X, pen.Y);
+            if (Rect.Intersect(TransformRect(bounds), clip).IsEmpty && !(bounds.IsEmpty && face.BitmapStrikeCacheKey != null)) continue;
+            if (!rasterizer.AddGlyph(face, glyph.Index, size, pen, _currentTransform) && face.BitmapStrikeCacheKey is { } key)
+            {
+                rasterizer.Fill(PaintRow, aliased);
+                rasterizer.Begin(clip);
+                var bitmap = HarfBuzzGlyphBitmap.Rasterize(face, key, glyph.Index, size * scale, 0, face.GetAdvance(glyph.Index, size * scale));
+                if (bitmap != null) DrawTransformedGlyph(bitmap, pen, scale, inverse, color, aliased);
+            }
+        }
+        rasterizer.Fill(PaintRow, aliased);
+
+        void PaintRow(int x, int y, ReadOnlySpan<byte> mask)
+        {
+            var destination = _surface.GetRowSpan(y);
+            GetByteCoverageAlpha(color.A, 255); // Prepare the opacity-adjusted alpha table for this brush.
+            for (var i = 0; i < mask.Length; i++)
+            {
+                var alpha = _byteCoverageAlphaLookup[mask[i]];
+                if (alpha == 0 || (_hasGeometryClip && !IsPointVisible(x + i + 0.5f, y + 0.5f))) continue;
+                BlendPixelInRow(destination, (x + i) * 4, color.R, color.G, color.B, alpha);
+            }
+        }
+    }
+
+    private void DrawTransformedGlyph(RasterizedGlyph glyph, Point pen, float scale, Matrix3x2 inverse, Color color,
+        bool aliased = false, SkiaMaskColor? skiaInk = null)
     {
         var left = pen.X + glyph.OffsetX / scale;
         var top = pen.Y + glyph.OffsetY / scale;
@@ -748,11 +815,18 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
             var point = TransformPoint(inverse, x + 0.5f, y + 0.5f);
             var u = (point.X - left) * scale - 0.5f;
             var v = (point.Y - top) * scale - 0.5f;
+            if (aliased)
+            {
+                if (Sample((int)MathF.Floor(u + 0.5f), (int)MathF.Floor(v + 0.5f)) >= 128)
+                    BlendPixelCoverage(x, y, color, 255);
+                continue;
+            }
             var column = (int)MathF.Floor(u);
             var row = (int)MathF.Floor(v);
             var upper = float.Lerp(Sample(column, row), Sample(column + 1, row), u - column);
             var lower = float.Lerp(Sample(column, row + 1), Sample(column + 1, row + 1), u - column);
-            BlendPixelCoverage(x, y, color, (byte)MathF.Round(float.Lerp(upper, lower, v - row)));
+            var coverage = (byte)MathF.Round(float.Lerp(upper, lower, v - row));
+            BlendGlyphCoverage(x, y, color, coverage, skiaInk);
         }
 
         byte Sample(int column, int row) => (uint)column < (uint)glyph.Width && (uint)row < (uint)glyph.Height
@@ -860,6 +934,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         _dpiScale = dpiScale;
         _transformStack.Clear();
         _coverageCache.Clear();
+        _blendText?.ClearCache();
         ReleaseLayers(restoreBackground: true);
         _currentOpacity = 1f;
         _clipStack.Clear();
@@ -922,6 +997,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
     public void Dispose()
     {
         _coverageCache.Clear();
+        _blendText?.ClearCache();
         _clipStack.Clear();
         _transformStack.Clear();
         ReleaseLayers(restoreBackground: false);
@@ -970,15 +1046,16 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         }
         if (x0 >= x1 || y0 >= y1) return;
 
-        if (alpha == 255 && (_clipStack.Count == 0 || _clipStack.Peek().IsRect))
+        if (alpha == 255 && (!_hasGeometryClip || _clipStack.Peek().IsConvex))
         {
-            // Opaque solid fill via uint row writes
             var packed = (uint)(pb | (pg << 8) | (pr << 16) | (255 << 24));
-            var width = x1 - x0;
             for (var y = y0; y < y1; y++)
             {
+                var start = x0;
+                var end = x1;
+                if (_hasGeometryClip) TrimConvexClipSpan(y, 0, ref start, ref end);
                 var row = MemoryMarshal.Cast<byte, uint>(_surface.GetRowSpan(y));
-                FillPackedBgra(row.Slice(x0, width), packed);
+                FillPackedBgra(row[start..end], packed);
             }
             return;
         }
@@ -1063,8 +1140,12 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
     private void BlendPixelCore(int x, int y, byte red, byte green, byte blue, byte alpha)
     {
         if (alpha == 0) return;
-        var idx = x * 4;
-        var row = _surface.GetRowSpan(y);
+        BlendPixelInRow(_surface.GetRowSpan(y), x * 4, red, green, blue, alpha);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void BlendPixelInRow(Span<byte> row, int idx, byte red, byte green, byte blue, byte alpha)
+    {
         if (alpha == 255)
         {
             row[idx] = blue;
@@ -1180,12 +1261,14 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
     }
 
     private void PushClipRegion(Rect bounds, Func<float, float, bool>? contains, bool isRect,
-        PolygonClipScanline? polygonScanline = null, Matrix3x2 inverse = default)
+        PolygonClipScanline? polygonScanline = null, Matrix3x2 inverse = default, bool convex = false)
     {
+        convex |= isRect;
         if (_clipStack.Count > 0)
         {
             polygonScanline = null;
             var parent = _clipStack.Peek();
+            convex &= parent.IsConvex;
             bounds = Rect.Intersect(parent.Bounds, bounds);
             if (!parent.IsRect || !isRect)
             {
@@ -1197,6 +1280,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         }
         _clipStack.Push(new ClipRegion(bounds, contains, isRect)
         {
+            IsConvex = convex,
             PolygonScanline = polygonScanline,
             PolygonInverse = inverse
         });
@@ -1213,6 +1297,13 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         if (!_hasClip) return true;
         if (x < _clipLeft || x >= _clipRight || y < _clipTop || y >= _clipBottom) return false;
         return !_hasGeometryClip || _clipContains?.Invoke(x, y) == true;
+    }
+
+    // The intersection of convex clips has at most one visible span on a device row.
+    private void TrimConvexClipSpan(int y, int originX, ref int start, ref int end)
+    {
+        while (start < end && !IsPointVisible(originX + start + 0.5f, y + 0.5f)) start++;
+        while (end > start && !IsPointVisible(originX + (end - 1) + 0.5f, y + 0.5f)) end--;
     }
 
     private void BlendBrush(Rect bounds, Brush brush, Matrix3x2 inverse)
@@ -1531,6 +1622,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
 
     private sealed record ClipRegion(Rect Bounds, Func<float, float, bool>? Contains, bool IsRect)
     {
+        public bool IsConvex { get; init; }
         public PolygonClipScanline? PolygonScanline { get; init; }
         public Matrix3x2 PolygonInverse { get; init; }
 
@@ -2107,6 +2199,13 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private void BlendGlyphCoverage(int x, int y, Color color, byte coverage, SkiaMaskColor? skiaInk)
+    {
+        if (skiaInk is not { } ink) { BlendPixelCoverage(x, y, color, coverage); return; }
+        if (coverage == 0 || (uint)x >= (uint)_bitmapWidth || (uint)y >= (uint)_bitmapHeight) return;
+        if (IsPointVisible(x + 0.5f, y + 0.5f)) ink.Blend(_surface.GetRowSpan(y).Slice(x * 4, 4), coverage);
+    }
+
     private void BlendPixelCoverage(int x, int y, Color color, byte coverage)
     {
         if (coverage == 0) return;
@@ -2296,19 +2395,24 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         if (segment.AxisRect is { } rect)
         {
             for (var y = minY; y <= maxY; y++)
-            for (var x = minX; x <= maxX; x++)
             {
-                var index = (y - top) * width + x - left;
-                var samples = mask[index];
+                var rows = 0;
                 for (var sy = 0; sy < CoverageSampleGrid; sy++)
-                for (var sx = 0; sx < CoverageSampleGrid; sx++)
                 {
-                    var px = x + (sx + .5f) / CoverageSampleGrid;
                     var py = y + (sy + .5f) / CoverageSampleGrid;
-                    if (px >= rect.Left && px < rect.Right && py >= rect.Top && py < rect.Bottom)
-                        samples |= (ushort)(1 << (sy * CoverageSampleGrid + sx));
+                    if (py >= rect.Top && py < rect.Bottom) rows |= 1 << (sy * CoverageSampleGrid);
                 }
-                mask[index] = samples;
+                if (rows == 0) continue;
+                for (var x = minX; x <= maxX; x++)
+                {
+                    var columns = 0;
+                    for (var sx = 0; sx < CoverageSampleGrid; sx++)
+                    {
+                        var px = x + (sx + .5f) / CoverageSampleGrid;
+                        if (px >= rect.Left && px < rect.Right) columns |= 1 << sx;
+                    }
+                    mask[(y - top) * width + x - left] |= (ushort)(rows * columns);
+                }
             }
             return;
         }
@@ -2319,6 +2423,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         var lineDx = new Vector4(segment.Dx);
         var lineDy = new Vector4(segment.Dy);
         var inverseLength = new Vector4(segment.InverseLengthSquared);
+        var radiusSquared = new Vector4(segment.RadiusSquared);
         var firstX = new Vector4(segment.MinX - segment.StartX) + offsets;
         for (var skippedX = segment.MinX; skippedX < minX; skippedX++)
         {
@@ -2343,10 +2448,8 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
                         var distanceY = sampleY - t * lineDy;
                         var distanceSquared = distanceX * distanceX + distanceY * distanceY;
                         var bit = sy * CoverageSampleGrid;
-                        if (distanceSquared.X <= segment.RadiusSquared) samples |= (ushort)(1 << bit);
-                        if (distanceSquared.Y <= segment.RadiusSquared) samples |= (ushort)(2 << bit);
-                        if (distanceSquared.Z <= segment.RadiusSquared) samples |= (ushort)(4 << bit);
-                        if (distanceSquared.W <= segment.RadiusSquared) samples |= (ushort)(8 << bit);
+                        var covered = Vector4.LessThanOrEqual(distanceSquared, radiusSquared);
+                        samples |= (ushort)(covered.ExtractMostSignificantBits() << bit);
                     }
                     mask[index] = samples;
                 }
@@ -2563,7 +2666,8 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         var startY = Math.Max(0, (int)MathF.Floor(destBounds.Top) - dy0);
         var endX = Math.Min(dw, (int)MathF.Ceiling(destBounds.Right) - dx0);
         var endY = Math.Min(dh, (int)MathF.Ceiling(destBounds.Bottom) - dy0);
-        var needsPointClip = _hasClip && !_clipStack.Peek().IsRect;
+        var canClipSpan = _hasGeometryClip && _clipStack.Peek().IsConvex;
+        var needsPointClip = _hasGeometryClip && !canClipSpan;
 
         for (int dy = startY; dy < endY; dy++)
         {
@@ -2572,7 +2676,10 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
             var dstY = dy0 + dy;
             if (dstY < 0 || dstY >= _bitmapHeight) continue;
             var dstSpan = _surface.GetRowSpan(dstY);
-            for (int dx = startX; dx < endX; dx++)
+            var first = startX;
+            var end = endX;
+            if (canClipSpan) TrimConvexClipSpan(dstY, dx0, ref first, ref end);
+            for (int dx = first; dx < end; dx++)
             {
                 var sx = sx0 + dx * sw / dw;
                 if (sx < 0 || sx >= src.Width) continue;
@@ -2770,11 +2877,11 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
 
     // ── 文字光栅化（简易字形） ──
 
-    private void RenderText(TextLayout textLayout, Point origin, Color color)
+    private void RenderText(TextLayout textLayout, Point origin, Color color, bool managedSkia)
     {
-        if (_glyphRasterizer.IsAvailable)
+        if (managedSkia ? FontCollection.Shared.HasAnyFont : _glyphRasterizer.IsAvailable)
         {
-            RenderSystemText(textLayout, origin, color);
+            RenderSystemText(textLayout, origin, color, managedSkia);
             return;
         }
 
@@ -2800,7 +2907,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         }
     }
 
-    private void RenderSystemText(TextLayout textLayout, Point origin, Color color)
+    private void RenderSystemText(TextLayout textLayout, Point origin, Color color, bool managedSkia)
     {
         var lineHeight = TextMetrics.GetLineHeight(textLayout.Font, textLayout.LineHeight) * _dpiScale;
         var physicalFont = textLayout.Font.WithSize(textLayout.Font.Size * _dpiScale);
@@ -2810,6 +2917,8 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         // Match measurement in logical coordinates; scale only glyph rasterization and placement.
         var lines = textLayout.GetPortableVisualLines();
         var smallText = textLayout.Font.Size <= SmallTextMaxSize;
+        SkiaMaskColor? skiaInk = managedSkia ? new SkiaMaskColor(color, ApplyOpacity(color.A)) : null;
+        var gammaBucket = managedSkia ? GlyphMaskGamma.GetBucket(Brush.FromColor(color)) : (byte)0;
 
         for (var lineIndex = 0; lineIndex < lines.Count; lineIndex++)
         {
@@ -2832,10 +2941,19 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
             {
                 var rune = visualRune.Glyph;
                 var advance = visualRune.Advance * _dpiScale;
-                var glyph = _glyphRasterizer.Rasterize(physicalFont, rune);
+                var pixel = new Point(x, baselineY);
+                RasterizedGlyph? glyph;
+                if (managedSkia)
+                {
+                    pixel = OpenTypeTextLayoutProvider.GetMaskPosition(pixel, out var phase);
+                    var entry = FontCollection.Shared.ResolveGlyph(physicalFont, rune, allowSystemFallback: true);
+                    glyph = entry?.AcquireFontInfo() is { } face ? OpenTypeTextLayoutProvider.Shared.Rasterize(
+                        entry, face.GetGlyph(rune.Value), physicalFont.Size, phase, gammaBucket) : null;
+                }
+                else glyph = _glyphRasterizer.Rasterize(physicalFont, rune);
                 if (glyph != null)
-                    DrawSubpixelGlyph(glyph, x + glyph.OffsetX, baselineY + glyph.OffsetY, color,
-                        blendSubpixels: !smallText || rune.IsAscii);
+                    DrawSubpixelGlyph(glyph, pixel.X + glyph.OffsetX, baselineY + glyph.OffsetY, color,
+                        blendSubpixels: !smallText || rune.IsAscii, skiaInk: skiaInk);
                 x += advance;
             }
         }
@@ -2845,7 +2963,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
     // a 13.75px advance into alternating 14/13/14 gaps, so blend each column into the two pixels it
     // actually covers. At integral DPI the fraction is zero and the snapped path runs unchanged.
     private void DrawSubpixelGlyph(RasterizedGlyph glyph, float originX, int baseY, Color color,
-        bool blendSubpixels = true)
+        bool blendSubpixels = true, SkiaMaskColor? skiaInk = null)
     {
         var baseX = (int)MathF.Floor(originX);
         var fraction = originX - baseX;
@@ -2853,10 +2971,18 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
         {
             // Resolve ties consistently: ties-to-even alternates gaps for odd-pixel advances.
             var snappedX = fraction < 0.5f ? baseX : baseX + 1;
+            var fullyVisible = (!_hasGeometryClip || _clipStack.Peek().IsConvex) &&
+                snappedX >= 0 && snappedX <= _bitmapWidth - glyph.Width &&
+                baseY >= 0 && baseY <= _bitmapHeight - glyph.Height &&
+                IsPointVisible(snappedX + 0.5f, baseY + 0.5f) &&
+                IsPointVisible(snappedX + glyph.Width - 0.5f, baseY + glyph.Height - 0.5f) &&
+                (!_hasGeometryClip || IsPointVisible(snappedX + 0.5f, baseY + glyph.Height - 0.5f) &&
+                    IsPointVisible(snappedX + glyph.Width - 0.5f, baseY + 0.5f));
             for (var row = 0; row < glyph.Height; row++)
             {
                 var y = baseY + row;
                 if ((uint)y >= (uint)_bitmapHeight) continue;
+                var destination = _surface.GetRowSpan(y);
                 for (var column = 0; column < glyph.Width; column++)
                 {
                     var coverageIndex = row * glyph.Stride + column;
@@ -2864,9 +2990,9 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
                     var coverage = glyph.Coverage[coverageIndex];
                     if (coverage == 0) continue;
                     var x = snappedX + column;
-                    if ((uint)x >= (uint)_bitmapWidth) continue;
-                    if (!IsPointVisible(x + 0.5f, y + 0.5f)) continue;
-                    BlendPixelCore(x, y, color.R, color.G, color.B, GetByteCoverageAlpha(color.A, coverage));
+                    if (!fullyVisible && ((uint)x >= (uint)_bitmapWidth || !IsPointVisible(x + 0.5f, y + 0.5f))) continue;
+                    if (skiaInk is { } ink) ink.Blend(destination.Slice(x * 4, 4), coverage);
+                    else BlendPixelInRow(destination, x * 4, color.R, color.G, color.B, GetByteCoverageAlpha(color.A, coverage));
                 }
             }
             return;
@@ -2887,7 +3013,7 @@ internal sealed class RenderContext : IRenderContext, IDpiResizableRenderContext
                 var current = column < glyph.Width && rowStart + column < glyph.Coverage.Length
                     ? glyph.Coverage[rowStart + column] : (byte)0;
                 var coverage = (byte)MathF.Round(previous * fraction + current * leftWeight);
-                BlendPixelCoverage(baseX + column, y, color, coverage);
+                BlendGlyphCoverage(baseX + column, y, color, coverage, skiaInk);
                 previous = current;
             }
         }

@@ -58,6 +58,25 @@ internal sealed class ManagedGlyphRasterizer
     internal static RasterizedGlyph? RasterizeGlyph(FontEntry entry, float size, ushort index, float subpixelX) =>
         RasterizeGlyph(entry, size, index, subpixelX, null);
 
+    internal static RasterizedGlyph? RasterizeMonochrome(FontEntry entry, ushort index, int ppem)
+    {
+        if (ppem is < 1 or > GlyphScanConverter.MaxDimension || entry.AcquireFontInfo() is not { } face) return null;
+        if (OperatingSystem.IsWindows() && entry.IsWindowsInstalled &&
+            SystemGlyphRasterizer.RasterizeWin32Monochrome(entry, index, ppem) is { } native &&
+            (!face.HasColorGlyphs || native.Coverage.AsSpan().ContainsAnyExcept((byte)0))) return native;
+
+        var verticalEdges = new List<GlyphOutline.Edge>();
+        var outline = new GlyphOutline(1, 0, verticalEdges: verticalEdges);
+        if (!face.TryDrawGridFittedGlyph(index, ppem, outline, monochrome: true))
+        {
+            verticalEdges.Clear();
+            outline = new GlyphOutline((float)ppem / face.UnitsPerEm, 0, verticalEdges: verticalEdges);
+            face.DrawGlyph(index, outline);
+        }
+        if (outline.Edges.Count == 0 && face.HasColorGlyphs) return null;
+        return GlyphScanConverter.RasterizeMonochrome(outline.Edges, verticalEdges, face.GetAdvance(index, ppem));
+    }
+
     internal static RasterizedGlyph? RasterizeGlyph(FontEntry entry, float size, ushort index, float subpixelX,
         List<GlyphOutline.Edge>? scratchEdges) =>
         entry.AcquireFontInfo() is { } info ? RasterizeGlyph(info, size, index, subpixelX, scratchEdges) : null;
@@ -66,15 +85,15 @@ internal sealed class ManagedGlyphRasterizer
         List<GlyphOutline.Edge>? scratchEdges = null)
     {
         if (!(size > 0 && size <= 4096) || !float.IsFinite(subpixelX) || index >= face.GlyphCount) return null;
-        var advance = face.GetAdvance(index, size);
+        var advance = face.GetMaskAdvance(index, size);
         var fitted = new GlyphOutline(1, subpixelX, scratchEdges);
         if (face.TryDrawGridFittedGlyph(index, size, fitted) &&
-            GlyphScanConverter.Rasterize(fitted.Edges, advance, fitted.SymmetricSmoothing) is { } mask &&
+            GlyphScanConverter.Rasterize(fitted, advance) is { } mask &&
             mask.Coverage.AsSpan().ContainsAnyExcept((byte)0))
             return mask;
         fitted.Edges.Clear();
         var outline = new GlyphOutline(size / face.UnitsPerEm, subpixelX, fitted.Edges);
-        face.DrawGlyph(index, outline);
+        face.DrawUnhintedMaskOutline(index, outline);
         if (outline.Edges.Count == 0 && face.HasColorGlyphs)
         {
             if (face.BitmapStrikeCacheKey is { } bitmapKey)
@@ -146,6 +165,8 @@ internal sealed class FontEntry
 
     /// <summary>该字体面的 CSS 样式。</summary>
     public FontStyle Style { get; }
+
+    internal bool IsWindowsInstalled { get; init; }
 
     /// <summary>字体在 TTC 中的偏移。</summary>
     public int Offset => _offset;
@@ -241,7 +262,7 @@ internal sealed class FontCollection
 
     /// <summary>是否已加载任何字体。</summary>
     public bool HasAnyFont { get; private set; }
-    internal int CustomGeneration { get { lock (_gate) return _customGeneration; } }
+    internal int CustomGeneration => Volatile.Read(ref _customGeneration);
     internal static string? FallbackLocale => OperatingSystem.IsWindows() && CultureInfo.CurrentUICulture.Name is { Length: > 0 } locale ? locale : null;
 
     private FontCollection()
@@ -277,7 +298,7 @@ internal sealed class FontCollection
             // fallbacks for normal text, especially for private-use icon fonts.
             _fallbacks.RemoveAll(e => Normalize(e.Family) == norm);
             HasAnyFont = true;
-            _customGeneration++;
+            Interlocked.Increment(ref _customGeneration);
         }
     }
 

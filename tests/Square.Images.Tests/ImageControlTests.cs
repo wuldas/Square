@@ -407,6 +407,44 @@ public sealed class ImageControlTests
     }
 
     [Fact]
+    public void SuspendedImageCancelsPendingWorkAndResumesWithTheCurrentSource()
+    {
+        using var loader = new ControlledImageSourceLoader();
+        var document = new UIDocument();
+        var image = new DeferredImage { LoadingEnabled = false, Source = loader.Source("old") };
+        document.Body.Children.Add(image);
+        var loads = 0;
+        image.AddEventListener("load", () => loads++);
+        ((IComponentLifecycle)document.Body).OnAttached();
+        Assert.Equal(0, loader.RequestCount);
+
+        image.LoadingEnabled = true;
+        var old = loader.WaitForRequest("old");
+        image.LoadingEnabled = false;
+        image.Source = loader.Source("current");
+        Assert.True(old.CancellationToken.IsCancellationRequested);
+        Assert.Equal(1, loader.RequestCount);
+        image.LoadingEnabled = true;
+        var current = new TestImageFrameSource(2, 1);
+        loader.WaitForRequest("current").Completion.SetResult(current);
+        DrainUntil(document, () => loads == 1);
+        var late = new TestImageFrameSource(1, 1);
+        old.Completion.SetResult(late);
+        DrainUntil(document, () => late.IsDisposed);
+        Assert.True(late.IsDisposed);
+        Assert.Equal(1, loads);
+        Assert.Equal(new Size(2, 1), image.Measure(Size.Empty));
+        image.LoadingEnabled = false;
+        Assert.True(current.IsDisposed);
+        ((IComponentLifecycle)document.Body).OnDetached();
+    }
+
+    private sealed class DeferredImage : ImageControl
+    {
+        public bool LoadingEnabled { set => SourceLoadingEnabled = value; }
+    }
+
+    [Fact]
     public void DetachingDuringLoadCancelsAndDisposesLateResult()
     {
         using var loader = new ControlledImageSourceLoader();
@@ -469,6 +507,7 @@ public sealed class ImageControlTests
         private readonly ConcurrentDictionary<string, LoadRequest> _requests = new();
 
         public ControlledImageSourceLoader() => ImageSourceLoaderRegistry.Register(this);
+        public int RequestCount => _requests.Count;
 
         public string Source(string name) => $"{_scheme}:///{name}";
 
